@@ -18,11 +18,11 @@ def tether():
 
 # ---- config ----------------------------------------------------------------------------------------------------
 
-def test_config_tether_is_the_camera_with_a_1_5_m_reach():
+def test_config_tether_is_anchored_at_the_camera():
     from vision.config import load_config
-    t = Tether.from_config(load_config())
+    t = Tether.from_config(load_config())  # the reach itself can be changed from the dashboard (1.5 m to start)
     assert t.anchors == {1: (0.0, 0.0), 2: (0.0, 0.0)}
-    assert (t.max_radius_m, t.soft_radius_m, t.target_radius_m) == (1.5, 1.35, 1.3)
+    assert 0 < t.target_radius_m < t.soft_radius_m < t.max_radius_m
     assert Tether.from_config({"control": {"tether": {"enabled": False, "anchors": CAMERA}}}) is None
     assert Tether.from_config({"control": {}}) is None
     with pytest.raises(ValueError):
@@ -165,3 +165,109 @@ def test_with_the_camera_view_too_the_robots_stay_balanced_inside_both_limits():
         assert d[0] == pytest.approx(d[1], abs=0.01), (ux, uy)
         assert math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) >= 0.6 - 1e-6, (ux, uy)
         assert t[1].x < t[2].x  # Robot 1 (side right) stays on the camera's left
+
+
+# ---- changing the reach from the dashboard -------------------------------------------------------------------
+
+def test_new_reach_keeps_the_soft_limit_and_target_circle_inside_it():
+    t = tether().with_reach(2.0)
+    assert (t.max_radius_m, t.soft_radius_m, t.target_radius_m) == pytest.approx((2.0, 1.85, 1.8))
+    assert t.anchors == tether().anchors
+    for bad in (0.2, 9.0, float("nan")):
+        with pytest.raises(ValueError):
+            tether().with_reach(bad)
+    assert Tether.from_dict(t.to_dict()).to_dict() == t.to_dict()
+
+
+def test_config_text_changes_only_the_three_radii_and_keeps_comments():
+    from pathlib import Path
+    from control.tether import set_reach_in_config
+    text = (Path(__file__).resolve().parent.parent / "config.yaml").read_text()
+    new = set_reach_in_config(text, tether().with_reach(2.2))
+    changed = [(a, b) for a, b in zip(text.splitlines(), new.splitlines()) if a != b]
+    assert len(changed) == 3 and len(text.splitlines()) == len(new.splitlines())
+    assert any(b.strip().startswith("max_radius_m: 2.2") and "#" in b for _, b in changed)
+    import yaml
+    loaded = yaml.safe_load(new)["control"]["tether"]
+    assert (loaded["max_radius_m"], loaded["soft_radius_m"], loaded["target_radius_m"]) == (2.2, 2.05, 2.0)
+    with pytest.raises(ValueError):
+        set_reach_in_config("control:\n  limits: {}\n", tether())
+
+
+def _monitor_with_config(tmp_path):
+    from pathlib import Path
+    import yaml
+    from monitor.server import SystemMonitor
+    text = (Path(__file__).resolve().parent.parent / "config.yaml").read_text()
+    (tmp_path / "config.yaml").write_text(text)
+    cfg = yaml.safe_load(text)
+    cfg["_dir"] = str(tmp_path)
+    return SystemMonitor(cfg, ssh=False, listener=False, start=False)
+
+
+def test_dashboard_reach_is_saved_backed_up_and_used_for_clicks_at_once(tmp_path):
+    import yaml
+    monitor = _monitor_with_config(tmp_path)
+    backups = []
+    monitor.set_tether_reach(2.0, backup=backups.append)
+    assert backups == [tmp_path / "config.yaml"]
+    saved = yaml.safe_load((tmp_path / "config.yaml").read_text())["control"]["tether"]
+    assert saved["max_radius_m"] == 2.0 and saved["target_radius_m"] == pytest.approx(1.8)
+    monitor.waypoints.set(1, 0.0, 1.9)  # 1.9 m: refused at 1.5 m, fine at 2.0 m
+    assert monitor.snapshot()["navigation"]["tether"]["max_radius_m"] == 2.0
+    with pytest.raises(ValueError, match="beyond robot 1's tether"):
+        monitor.waypoints.set(1, 0.0, 2.1)
+    with pytest.raises(ValueError):
+        monitor.set_tether_reach(0.1)
+
+
+def test_tether_endpoint_through_http(tmp_path):
+    import json
+    import threading
+    import urllib.error
+    import urllib.request
+    from monitor.server import CameraRelay, make_server
+    monitor = _monitor_with_config(tmp_path)
+
+    class Calibration:
+        backups = []
+
+        def _backup(self, path):
+            self.backups.append(path)
+
+    cal = Calibration()
+    server = make_server(monitor, CameraRelay(monitor.cfg), "127.0.0.1", 0, calibration=cal)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_port}"
+
+    def post(body):
+        req = urllib.request.Request(base + "/api/navigation/tether", data=json.dumps(body).encode(), method="POST",
+                                     headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                return r.status, json.load(r)
+        except urllib.error.HTTPError as e:
+            return e.code, json.load(e)
+
+    try:
+        code, nav = post({"max_radius_m": 1.75})
+        assert code == 200 and nav["tether"]["max_radius_m"] == 1.75 and cal.backups
+        code, err = post({"max_radius_m": "far"})
+        assert code == 400 and "number" in err["error"]
+        code, err = post({"max_radius_m": 12})
+        assert code == 400 and "0.5-5" in err["error"]
+        with urllib.request.urlopen(base + "/api/navigation", timeout=5) as r:
+            assert json.load(r)["tether"]["soft_radius_m"] == pytest.approx(1.6)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_controller_takes_a_changed_tether_from_the_dashboard():
+    from control.main import tether_update
+    current = tether()
+    assert tether_update(current, None) is current
+    assert tether_update(current, current.to_dict()) is current            # unchanged: same object
+    assert tether_update(current, {"max_radius_m": "x"}) is current         # unusable: keep the one in use
+    new = tether_update(current, current.with_reach(2.0).to_dict())
+    assert new is not current and new.max_radius_m == 2.0 and new.anchors == current.anchors

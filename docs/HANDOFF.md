@@ -296,6 +296,18 @@ The code is in `control/tether.py`, and all of it runs on the laptop. `robot/dri
      latest camera pose with a heading. Stop commands are left alone, so the existing "no fresh compensated
      pose → zero velocity" rule is unchanged.
 
+**Changing the reach from the dashboard:** the navigation bar has a **Tether ___ m** box and a **Set tether**
+button (0.5–5 m), and the map draws the reach (solid) and the target circle (dashed) around the anchor.
+- `POST /api/navigation/tether {"max_radius_m": …}` (`SystemMonitor.set_tether_reach`) backs up `config.yaml` to
+  `calib/history/`, then rewrites only the three radii in `control.tether` (`set_reach_in_config`). The soft
+  limit and the target circle keep their distance inside the reach, 0.15 m and 0.20 m (`Tether.with_reach`).
+- Click checks use the new reach at once.
+- `control.main` reads the tether from `GET /api/navigation` every step (`tether_update`) and switches without a
+  restart. It logs "Tether limit now …, from the dashboard", and the black box records a `tether` event.
+- Checked live 2026-12-01: 1.5 → 1.6 → 1.5 m; the controller switched both times and `config.yaml` was restored.
+  This needs `--waypoints` (the dashboard's controller); a controller started without it keeps the config value
+  until restarted.
+
 **Known gap:** keyboard driving with no camera pose at all this tick is not limited. There is nothing to judge
 the distance by.
 

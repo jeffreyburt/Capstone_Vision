@@ -112,6 +112,20 @@ def tether_poses(msg, fresh, reckoners, now, timing=None):
     return out
 
 
+def tether_update(current, data):
+    """The tether the dashboard reports (GET /api/navigation "tether", changed from the dashboard), or `current`
+    when it reports none, an unusable one, or the same one."""
+    if not data:
+        return current
+    try:
+        new = Tether.from_dict(data)
+    except (KeyError, TypeError, ValueError):
+        return current
+    if current is not None and new.to_dict() == current.to_dict():
+        return current
+    return new
+
+
 def apply_tether(tether, results, poses, controllers):
     """Every tick, after the view guard: a robot past its tether's soft radius loses the outward part of its
     command (control/tether.py). Stops, and robots with no pose this tick, are left as they are."""
@@ -387,6 +401,13 @@ def main(argv=None):
             nav = None
             if args.waypoints:
                 nav = read_waypoints(f"http://127.0.0.1:{int((cfg.get('system') or {}).get('gui_port',8090))}/api/navigation")
+                changed = tether_update(tether, (nav or {}).get("tether"))
+                if changed is not tether:  # tether reach changed on the dashboard: use it from this step on
+                    tether = planner.tether = changed
+                    print(f"Tether limit now {tether.max_radius_m:.2f} m (soft {tether.soft_radius_m:.2f}, "
+                          f"targets {tether.target_radius_m:.2f}), from the dashboard")
+                    if blackbox:
+                        blackbox.event(now, "tether", **{k: v for k, v in tether.to_dict().items() if k != "anchors"})
                 manual = manual_commands(nav, controllers)
                 if manual is not None:
                     targets, results = {}, manual

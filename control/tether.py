@@ -17,8 +17,11 @@ Three layers, all on the laptop (drive_server.py is unchanged):
      the existing rule (no fresh compensated pose -> zero velocity) already stops it.
 """
 import math
+import re
 
 from .planner import Target
+
+MIN_REACH_M, MAX_REACH_M = 0.5, 5.0  # what the dashboard accepts for the tether reach
 
 
 class Tether:
@@ -100,3 +103,39 @@ class Tether:
         wx, wy = wx - outward * nx, wy - outward * ny
         bx, by = wx * c + wy * s, -wx * s + wy * c
         return (0.0 if abs(bx) < 1e-9 else bx, 0.0 if abs(by) < 1e-9 else by, wz), True
+
+    def to_dict(self):
+        """JSON form shared by the dashboard (GET /api/navigation) and control.main (live updates)."""
+        return {"max_radius_m": self.max_radius_m, "soft_radius_m": self.soft_radius_m,
+                "target_radius_m": self.target_radius_m,
+                "anchors": {str(rid): list(a) for rid, a in self.anchors.items()}}
+
+    @classmethod
+    def from_dict(cls, d):
+        return cls(d["anchors"], float(d["max_radius_m"]), float(d["soft_radius_m"]), float(d["target_radius_m"]))
+
+    def with_reach(self, max_radius_m):
+        """The same tether with a new reach. The soft limit and the target circle keep their distance inside the
+        reach (0.15 / 0.20 m with the defaults)."""
+        max_radius_m = float(max_radius_m)
+        if not math.isfinite(max_radius_m) or not MIN_REACH_M <= max_radius_m <= MAX_REACH_M:
+            raise ValueError(f"tether reach must be {MIN_REACH_M:g}-{MAX_REACH_M:g} m")
+        soft_in = self.max_radius_m - self.soft_radius_m
+        target_in = self.max_radius_m - self.target_radius_m
+        return Tether(self.anchors, round(max_radius_m, 3), round(max(0.05, max_radius_m - soft_in), 3),
+                      round(max(0.05, max_radius_m - target_in), 3))
+
+
+def set_reach_in_config(text, tether):
+    """config.yaml text with control.tether's three radii set from `tether` (only inside the tether block)."""
+    block = re.search(r"^  tether:[^\n]*\n((?:    [^\n]*\n|[ \t]*\n)*)", text, flags=re.M)
+    if block is None:
+        raise ValueError("config.yaml has no control.tether section")
+    body = block.group(1)
+    for key in ("max_radius_m", "soft_radius_m", "target_radius_m"):
+        value = round(getattr(tether, key), 3)
+        body, n = re.subn(rf"^(    {key}:)\s*[^#\n]*?(\s*(#.*)?)$", lambda m: f"{m.group(1)} {value}{m.group(2)}",
+                          body, count=1, flags=re.M)
+        if n == 0:
+            body = f"    {key}: {value}\n" + body
+    return text[:block.start(1)] + body + text[block.end(1):]

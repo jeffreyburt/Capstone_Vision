@@ -288,6 +288,8 @@ class SystemMonitor:
             "navigation": {"targets": self.waypoints.snapshot(), "readiness": readiness,
                            "armed": self.waypoints.armed, "follow": self.waypoints.follow, "session": self.waypoints.session,
                            "manual": self.manual.snapshot(), "mark": dict(self.mark),
+                           # control.main applies a changed tether live from here (see set_tether_reach)
+                           "tether": None if self.waypoints.tether is None else self.waypoints.tether.to_dict(),
                            "feedback": waypoint_feedback((vision or {}).get('message'), vage, self.waypoints.snapshot(),
                                                          [n.robot_id for n in self.nodes if n.kind == 'robot'])},
             "nodes": out_nodes,
@@ -343,6 +345,24 @@ class SystemMonitor:
         proc = spawn([sys.executable, "-u", "-m", "vision.main", "--gui"], cwd=str(REPO),
                      stdout=open(log, "ab"), stderr=subprocess.STDOUT, start_new_session=True)
         return {"ok": True, "message": f"Vision restarted (pid {proc.pid}); log {log}. Allow ~20 s for the first frame."}
+
+    def set_tether_reach(self, max_radius_m, backup=None):
+        """Dashboard: a new tether reach. Saved to config.yaml (previous file backed up first through `backup`)
+        and used at once for click checks; control.main picks it up from GET /api/navigation on its next step."""
+        from control.tether import set_reach_in_config
+        current = self.waypoints.tether
+        if current is None:
+            raise ValueError("No tether is configured (control.tether in config.yaml)")
+        new = current.with_reach(max_radius_m)
+        path = Path(self.cfg.get("_dir", REPO)) / "config.yaml"
+        text = set_reach_in_config(path.read_text(), new)
+        if backup is not None:
+            backup(path)
+        path.write_text(text)
+        live = self.cfg.setdefault("control", {}).setdefault("tether", {})
+        live.update(max_radius_m=new.max_radius_m, soft_radius_m=new.soft_radius_m, target_radius_m=new.target_radius_m)
+        self.waypoints.tether = new
+        return new
 
     def restart_control(self, spawn=subprocess.Popen, kill=os.kill):
         """Restart the running control.main with the same arguments so it re-reads config.yaml. It sends stop to
@@ -740,7 +760,7 @@ def make_server(monitor, relay, host, port, calibration=None, heads=None):
                     self._send(502, 'application/json', json.dumps({'error': str(error)}).encode())
                 return
             if self.path not in ('/api/navigation/target', '/api/navigation/clear', '/api/navigation/arm',
-                                 '/api/navigation/follow'):
+                                 '/api/navigation/follow', '/api/navigation/tether'):
                 self.send_error(404)
                 return
             origin = self.headers.get('Origin')
@@ -756,7 +776,12 @@ def make_server(monitor, relay, host, port, calibration=None, heads=None):
                     raise ValueError('Stop the motor test before changing navigation')
                 if monitor.manual.snapshot()['enabled']:
                     raise ValueError('Disable keyboard control before changing navigation')
-                if self.path.endswith('/arm'):
+                if self.path.endswith('/tether'):
+                    value = data['max_radius_m']
+                    if isinstance(value, bool) or not isinstance(value, (int, float)):
+                        raise ValueError('max_radius_m must be a number in meters')
+                    monitor.set_tether_reach(value, backup=None if calibration is None else calibration._backup)
+                elif self.path.endswith('/arm'):
                     monitor.waypoints.arm(data['enabled'])
                 elif self.path.endswith('/follow'):
                     monitor.waypoints.set_follow(data['enabled'])

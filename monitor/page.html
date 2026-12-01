@@ -171,6 +171,10 @@
         <label><input type="checkbox" id="navigation-arm"> Enable click driving</label>
         <label title="Both robots keep an equilateral triangle with you, inside the hallway limits"><input type="checkbox" id="navigation-follow"> Follow user</label>
         <button id="clear-waypoints">Cancel all targets</button>
+        <label title="Tether reach: the robots can't go further than this from their tether anchor (the camera). Changes apply at once and are saved to config.yaml">Tether
+          <input id="tether-reach" type="number" min="0.5" max="5" step="0.05" style="width:62px"> m</label>
+        <button id="tether-apply" title="Save this tether reach and use it now">Set tether</button>
+        <span id="tether-status" class="sub" style="color:var(--muted)"></span>
         <button id="home-heads" title="Stop head tracking and move both heads to their calibrated forward, level resting pose">Home both heads</button>
         <button id="blackbox-mark" title="Mark this moment in the control black box (adds an event and a camera snapshot)">Mark black box</button>
         <span id="blackbox-status" class="sub" style="color:var(--muted)"></span>
@@ -431,6 +435,24 @@ async function startAllHeadTracking() {
     await headAction(h, "start");
   }
 }
+$("tether-apply").onclick = async () => {
+  const input = $("tether-reach");
+  if (!input.reportValidity()) return;
+  try {
+    const nav = await navigationRequest("/api/navigation/tether", { max_radius_m: Number(input.value) });
+    const t = nav.tether;
+    $("tether-status").textContent = `saved: ${t.max_radius_m.toFixed(2)} m (slows outward past ${t.soft_radius_m.toFixed(2)}, targets within ${t.target_radius_m.toFixed(2)})`;
+    tetherShownAt = Date.now();
+  } catch (error) { $("tether-status").textContent = error.message; tetherShownAt = Date.now(); }
+};
+let tetherShownAt = 0;
+function showTether(t) {
+  const input = $("tether-reach"), button = $("tether-apply");
+  input.disabled = button.disabled = !t;
+  if (!t) { $("tether-status").textContent = "no tether configured"; return; }
+  if (document.activeElement !== input) input.value = t.max_radius_m.toFixed(2);
+  if (Date.now() - tetherShownAt > 4000) $("tether-status").textContent = "";
+}
 $("home-heads").onclick = () => Promise.all(Object.values(heads).filter(h => h.state?.enabled && h.state?.reachable)
                                                        .map(h => headAction(h, "home")));
 $("clear-waypoints").onclick = async () => {
@@ -527,6 +549,23 @@ function drawMap(st) {
     ctx.fillStyle = "#ffd84a";
     ctx.beginPath(); ctx.moveTo(cx, cy - 8); ctx.lineTo(cx - 7, cy + 6); ctx.lineTo(cx + 7, cy + 6); ctx.closePath(); ctx.fill();
     ctx.textAlign = "left"; ctx.fillText(`camera ${cam.position[2].toFixed(2)} m`, cx + 10, cy + 4);
+  }
+
+  // tether reach around each anchor (control/tether.py): robots stay inside the solid circle
+  const tether = st.navigation?.tether;
+  showTether(tether);
+  if (tether) {
+    const seen = new Set();
+    for (const a of Object.values(tether.anchors)) {
+      const key = a.join(","); if (seen.has(key)) continue; seen.add(key);
+      const [ax, ay] = P(a[0], a[1]), [bx, by] = P(a[0] + 1, a[1]), perM = Math.hypot(bx - ax, by - ay);
+      ctx.beginPath(); ctx.arc(ax, ay, tether.max_radius_m * perM, 0, 2 * Math.PI);
+      ctx.strokeStyle = "rgba(255,140,90,0.8)"; ctx.lineWidth = 1.5; ctx.stroke(); ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.arc(ax, ay, tether.target_radius_m * perM, 0, 2 * Math.PI);
+      ctx.setLineDash([3, 4]); ctx.strokeStyle = "rgba(255,140,90,0.45)"; ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillStyle = "rgba(255,140,90,0.9)"; ctx.textAlign = "left";
+      ctx.fillText(`tether ${tether.max_radius_m.toFixed(2)} m`, ax + tether.max_radius_m * perM * 0.72 + 4, ay - tether.max_radius_m * perM * 0.72);
+    }
   }
 
   // user + keep-out ring
