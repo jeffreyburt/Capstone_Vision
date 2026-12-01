@@ -52,7 +52,9 @@ class FormationPlanner:
         # Camera view (control.view_guard.CameraView) the targets must stay view_margin_m inside; set each step by
         # control.main from the vision message. Like the walls, it shrinks the triangle for BOTH robots (equal
         # distances to the user) instead of pulling one robot in on its own.
-        self.view, self.view_margin_m = None, 0.35
+        self.view, self.view_margin_m, self._ok_cache = None, 0.35, {}
+        # Tether (control.tether.Tether) or None: every robot's spot within its target_radius_m of its anchor.
+        self._tether = None
         self.anchor = None  # user position the current targets were computed for
         self.targets = {}
         self.swapped = False
@@ -70,31 +72,67 @@ class FormationPlanner:
         return x, y
 
     VIEW_STEP_M = 0.02
+    CELL_M = 0.02  # feasibility is cached on this grid (see _ok)
 
     def set_view(self, view, margin_m=None):
         """New camera view (or None). A changed view re-plans on the next update."""
         poly = None if view is None else view.poly
-        if margin_m is not None:
-            self.view_margin_m = margin_m
+        if margin_m is not None and margin_m != self.view_margin_m:
+            self.view_margin_m, self._ok_cache = margin_m, {}
         if poly != (None if self.view is None else self.view.poly):
-            self.view, self.anchor = view, None
+            self.view, self.anchor, self._ok_cache = view, None, {}
 
-    def _offsets(self):
-        return {"left": self.spread_deg / 2, "right": -self.spread_deg / 2, "center": 0.0}
+    @property
+    def tether(self):
+        return self._tether
 
-    def _in_view(self, x, y):
-        return self.view is None or self.view.boundary(x, y)[0] >= self.view_margin_m - 1e-9
+    @tether.setter
+    def tether(self, value):
+        self._tether, self.anchor, self._ok_cache = value, None, {}
 
-    def _angles(self, rot_deg=0.0):
-        """Direction (radians) from the user to each side's robot; rot_deg turns the whole triangle about the user."""
-        offsets = self._offsets()
+    def _offsets(self, half_deg=None):
+        h = self.spread_deg / 2 if half_deg is None else half_deg
+        return {"left": h, "right": -h, "center": 0.0}
+
+    def _in_view(self, x, y, extra=0.0):
+        return self.view is None or self.view.boundary(x, y)[0] >= self.view_margin_m + extra - 1e-9
+
+    def _ok(self, rid, x, y):
+        """Robot rid may stand at (x, y): inside the camera view margin and within its tether. Answered for the
+        CELL_M grid cell the point falls in, tested at the cell centre with half a cell diagonal of extra margin,
+        so it holds for every point in the cell; cached (the view and tethers rarely change)."""
+        i, j = round(x / self.CELL_M), round(y / self.CELL_M)
+        key = (rid, i, j)
+        ok = self._ok_cache.get(key)
+        if ok is None:
+            cx, cy, slack = i * self.CELL_M, j * self.CELL_M, self.CELL_M * 0.7072
+            ok = self._in_view(cx, cy, slack) and (
+                self.tether is None or self.tether.within(rid, cx, cy, self.tether.target_radius_m - slack))
+            if len(self._ok_cache) > 200_000:
+                self._ok_cache = {}
+            self._ok_cache[key] = ok
+        return ok
+
+    def _angles(self, rot_deg=0.0, half_deg=None):
+        """Direction (radians) from the user to each side's robot; rot_deg turns the whole triangle about the user,
+        half_deg (default spread_deg / 2) is each robot's angle from the triangle's centre line."""
+        offsets = self._offsets(half_deg)
         return {s: math.radians(self.facing_deg + offsets[s] + rot_deg) for s in set(self.sides.values())}
 
-    def _fits(self, ux, uy, side, rot_deg=0.0):
-        """Every robot's spot at this triangle side is inside the camera view (walls are handled by side_for)."""
-        for a in self._angles(rot_deg).values():
-            x, y = self._clamp(ux + side * math.cos(a), uy + side * math.sin(a))
-            if not self._in_view(x, y):
+    def _constrained(self):
+        return self.view is not None or self.tether is not None
+
+    def _fits(self, ux, uy, side, rot_deg=0.0, half_deg=None):
+        """Every robot's spot at this triangle side is inside the camera view and its tether (walls are handled
+        by side_for)."""
+        angles = self._angles(rot_deg, half_deg)
+        for rid, s in self.sides.items():
+            a = angles[s]
+            px, py = ux + side * math.cos(a), uy + side * math.sin(a)
+            x, y = self._clamp(px, py)
+            # A spot the walls / near-camera limit would move doesn't fit either: moved, it is no longer the same
+            # distance from the user as its partner.
+            if abs(x - px) > 0.01 or abs(y - py) > 0.01 or not self._ok(rid, x, y):
                 return False
         return True
 
@@ -114,35 +152,75 @@ class FormationPlanner:
                     elif lim and d < -1e-6:
                         side = min(side, (lim[0] - u) / d)
             side = max(side, self.min_side_m)
-        if self.view is not None and not self._fits(ux, uy, side, rot_deg):
-            # A spot outside the camera view: bring BOTH robots in (one can't go further back, so the other comes
-            # forward too) until both fit, keeping their distances to the user equal.
-            # Coarse steps down to the first size that fits, then fine steps back up to the largest.
-            s = side
-            while s > self.min_side_m + 1e-9:
-                s = max(self.min_side_m, s - 5 * self.VIEW_STEP_M)
-                if self._fits(ux, uy, s, rot_deg):
-                    while s + self.VIEW_STEP_M < side and self._fits(ux, uy, s + self.VIEW_STEP_M, rot_deg):
-                        s += self.VIEW_STEP_M
+        if self._constrained() and not self._fits(ux, uy, side, rot_deg):
+            # A spot outside the camera view or past a tether: resize the triangle for BOTH robots (one can't go
+            # further, so the other moves too), keeping their distances to the user equal. Smaller brings the
+            # robots toward the user; larger (for the tether to the camera) brings them toward the camera.
+            # Coarse steps out from the wanted size, nearest first, then fine steps back toward it.
+            step = 5 * self.VIEW_STEP_M
+            for k in range(1, int(self.MAX_SIDE_M / step) + 2):
+                for s in (side - k * step, side + k * step):
+                    if not self.min_side_m - 1e-9 <= s <= self.MAX_SIDE_M or not self._fits(ux, uy, s, rot_deg):
+                        continue
+                    toward = self.VIEW_STEP_M if s < side else -self.VIEW_STEP_M
+                    while abs(s + toward - side) < abs(s - side) and self._fits(ux, uy, s + toward, rot_deg):
+                        s += toward
                     return s
         return side
 
+    MAX_SIDE_M = 3.0  # the largest triangle the resizing tries
     MAX_ROTATION_DEG = 60
     ROTATION_STEP_DEG = 5
+    MAX_ANCHOR_OFFSET_DEG = 45  # how far the narrowed fallback may turn away from the user-anchor line
+    MIN_SEPARATION_M = 0.6  # the narrowed fallback never puts the robots closer together than this (robot clearance)
 
     def layout(self, ux, uy):
-        """(side, rotation) of the triangle. Normally the full size, unrotated. When a robot's spot is outside the
-        camera view the triangle first shrinks (both robots, equal distances); if even min_side_m doesn't fit (the
-        user near the edge of the view, where it is narrow), it also turns about the user, the least that fits.
-        Nothing fits: full size, unrotated, and control.main pulls the outside robot into the view on its own."""
+        """(side, rotation, half angle or None) of the triangle. Normally the full size, unrotated. When a robot's
+        spot is outside the camera view or its tether, the triangle first resizes (both robots, equal distances);
+        if no size fits, it also turns about the user, the least that fits. If still nothing fits and there are
+        tethers, see _toward_anchor. Otherwise full size, unrotated, and the per-target clamps take over."""
         side = self.side_for(ux, uy)
-        if self.view is None or self._fits(ux, uy, side):
-            return side, 0.0
+        if not self._constrained() or self._fits(ux, uy, side):
+            return side, 0.0, None
         for d in range(self.ROTATION_STEP_DEG, self.MAX_ROTATION_DEG + 1, self.ROTATION_STEP_DEG):
             fits = [(s, r) for r in (d, -d) for s in [self.side_for(ux, uy, r)] if self._fits(ux, uy, s, r)]
             if fits:
-                return max(fits)  # of the two directions, the larger triangle
-        return side, 0.0
+                return (*max(fits), None)  # of the two directions, the larger triangle
+        found = self._toward_anchor(ux, uy, side) if self.tether is not None and self.tether.anchors else None
+        return found or (side, 0.0, None)
+
+    def _toward_anchor(self, ux, uy, side):
+        """No full triangle fits (typically the user beyond the tethers' reach): put both robots the same distance d
+        from the user, mirrored about the line from the user to the tether anchor, as widely apart (up to the
+        usual spread) as the view and tethers allow, at least MIN_SEPARATION_M apart. Widest spread wins, then
+        the distance nearest the usual size. Returns (d, rotation, half angle) or None."""
+        ax = sum(a[0] for a in self.tether.anchors.values()) / len(self.tether.anchors)
+        ay = sum(a[1] for a in self.tether.anchors.values()) / len(self.tether.anchors)
+        reach = self.tether.target_radius_m
+        dist = math.hypot(ax - ux, ay - uy)
+        base = (math.degrees(math.atan2(ay - uy, ax - ux)) - self.facing_deg + 180) % 360 - 180
+        lo, hi = max(self.min_side_m, dist - reach), dist + reach
+        apart = lambda d, h: 2 * d * math.sin(math.radians(h)) >= self.MIN_SEPARATION_M - 1e-9
+        ok = lambda d, r, h: lo - 1e-9 <= d <= hi + 1e-9 and h > 0 and apart(d, h) and self._fits(ux, uy, d, r, h)
+        # Coarse pass, in order of preference: widest spread, then least turn off the user-anchor line (mirrored
+        # about it first; the view is not symmetric), then the size nearest the usual. First hit wins...
+        sizes = sorted((lo + 0.1 * k for k in range(int((hi - lo) / 0.1) + 1)), key=lambda d: abs(d - side))
+        offsets = [0] + [sign * k for k in range(10, self.MAX_ANCHOR_OFFSET_DEG + 1, 10) for sign in (1, -1)]
+        hit = None
+        half = self.spread_deg / 2
+        while hit is None and half > 0 and apart(hi, half):
+            hit = next(((d, base + off, half) for off in offsets for d in sizes if ok(d, base + off, half)), None)
+            half -= 4.0
+        if hit is None:
+            return None
+        # ...then refined around it: a little wider, a little less turned, a size a little nearer the usual.
+        d0, r0, h0 = hit
+        for h in (min(h0 + 2.0, self.spread_deg / 2), h0):
+            for r in sorted((r0, r0 + 5, r0 - 5), key=lambda r: abs(r - base)):
+                for d in sorted((d0, d0 + 0.05, d0 - 0.05), key=lambda d: abs(d - side)):
+                    if ok(d, r, h):
+                        return d, r, h
+        return hit
 
     def plan_x(self, ux, uy):
         """The user's x for planning: kept far enough from the walls that the smallest triangle still fits between
@@ -157,12 +235,15 @@ class FormationPlanner:
     def targets_for(self, ux, uy):
         """Targets for a user standing at (ux, uy), ignoring hysteresis."""
         ux = self.plan_x(ux, uy)
-        side, rot = self.layout(ux, uy)
-        angles = self._angles(rot)
+        side, rot, half = self.layout(ux, uy)
+        angles = self._angles(rot, half)
         out = {}
         for rid, s in self.sides.items():
             a = angles[s]  # left = counter-clockwise of the facing direction
             x, y = self._clamp(ux + side * math.cos(a), uy + side * math.sin(a))
+            if self.tether is not None:  # never a spot beyond the tether (target_radius_m)
+                t = self.tether.clamp_target(rid, Target(x, y, None))
+                x, y = t.x, t.y
             heading = math.degrees(math.atan2(uy - y, ux - x))
             if self.max_turn_deg is not None:
                 base = self.facing_deg + 180

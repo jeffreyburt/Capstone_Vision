@@ -244,6 +244,66 @@ Still true: Robot 2's only fit-capable tag (6) is on the back of its head. With 
 panned more than about 35–55°, only centre-only tag 5 is visible, so Robot 2 has no heading
 and will not drive until its head faces nearer forward. The dashboard status says so.
 
+## Tether limit (2026-12-01)
+
+The robots are on physical tethers to the camera and must stay within 1.5 m of it. This is set in
+`control.tether` in `config.yaml`:
+
+| Setting | Value | Meaning |
+|---|---|---|
+| `max_radius_m` | 1.5 | the tether's reach, from the robot centre to its anchor |
+| `soft_radius_m` | 1.35 | where the per-tick guard starts |
+| `target_radius_m` | 1.3 | the margin that targets are kept inside |
+| `anchors` | `{1: [0, 0], 2: [0, 0]}` | vision floor frame; the calibrated camera position is floor (0, 0), lens 0.365 m up |
+
+The code is in `control/tether.py`, and all of it runs on the laptop. `robot/drive_server.py` is unchanged.
+
+1. **Targets:**
+   - `FormationPlanner` treats each robot's tether as a limit, like the walls and the camera view. It resizes the
+     triangle for both robots, trying larger and smaller sizes, nearest to normal first. Larger brings the robots
+     toward the camera.
+   - If needed it also turns the triangle.
+   - If no full triangle fits (`_toward_anchor`), it places both robots the same distance from the user, mirrored
+     about the user-to-anchor line (turned up to 45° off it if the view requires), as wide apart as fits (up to
+     the usual 60°), and at least 0.6 m apart.
+   - A spot the wall or near-camera limit would move counts as not fitting, so the search never trades balance
+     for it.
+   - Feasibility (view margin and tether) is cached on a 2 cm grid, tested at each cell centre with half a cell
+     diagonal of extra margin.
+   - Every target, formation or waypoint, is then clamped onto the 1.3 m circle (`Tether.clamp_target`) as a
+     safety net.
+   - The tether plus the camera view leave little room: within 1.3 m of the camera and 0.35 m inside the view,
+     the robots can only be at about x −0.6 to +0.5, between y 0.6 and 1.25. Past about 2.3 m from the camera, no
+     60° triangle fits.
+
+   Replay of the Follow run `20261122_141957` (5,142 steps) with the view and tether:
+
+   | Measure | Result |
+   |---|---|
+   | Distance imbalance | 0 on every step |
+   | Targets within the tether | 100% |
+   | Targets inside the view margin | 99% |
+   | Robot separation (min / median) | 0.60 / 0.95 m |
+   | Planning time (median / max) | 2.1 / 8.5 ms, plus a slower start while the cache fills |
+2. **Dashboard clicks:** `WaypointStore.set` rejects a destination beyond 1.5 m, the same way as one outside the
+   working area. A click between 1.3 and 1.5 m is accepted and driven to the 1.3 m circle.
+3. **Every control tick** (`apply_tether`, after the view guard, in every mode including keyboard): past 1.35 m,
+   the outward part of the body-frame command is removed, using the robot's heading:
+   - Strafing robots keep the sideways part.
+   - No-strafe robots have outward forward or backward motion blocked.
+   - Rotation and inward motion always stay allowed. The reason shows "…; tether limit".
+   - The guard judges a robot by its fresh camera pose, else its dead-reckoned estimate, else (keyboard) the
+     latest camera pose with a heading. Stop commands are left alone, so the existing "no fresh compensated
+     pose → zero velocity" rule is unchanged.
+
+**Known gap:** keyboard driving with no camera pose at all this tick is not limited. There is nothing to judge
+the distance by.
+
+Tests: `tests/test_tether.py`.
+
+**Validation:** software only, with no floor test yet. The laptop controller must be restarted to load it; the
+dashboard must be restarted for the click rejection.
+
 ## Unequal robot distances to the user (2026-11-22)
 
 **What the black box showed.** In the Follow run `20261122_141957`, you marked "R2 too far" at 118 s, "now R1 too

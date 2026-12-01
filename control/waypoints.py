@@ -30,8 +30,8 @@ def frame_current(msg, age_s, extra=0.):
 
 
 class WaypointStore:
-    def __init__(self, robot_ids, area=None):
-        self.robot_ids, self.area = set(robot_ids), area
+    def __init__(self, robot_ids, area=None, tether=None):
+        self.robot_ids, self.area, self.tether = set(robot_ids), area, tether
         self.lock = threading.Lock()
         self.targets = {}
         self.revision = 0
@@ -47,6 +47,8 @@ class WaypointStore:
         if not self.area or not (self.area['x'][0] <= x <= self.area['x'][1] and
                                  self.area['y'][0] <= y <= self.area['y'][1]):
             raise ValueError("Target is outside the configured working area")
+        if self.tether is not None and self.tether.reject(robot_id, x, y):
+            raise ValueError(self.tether.reject(robot_id, x, y))
         with self.lock:
             self.revision += 1
             self.targets[str(robot_id)] = {"x": float(x), "y": float(y), "preview_only": bool(preview_only),
@@ -213,7 +215,8 @@ def waypoint_feedback(msg, frame_age, goals, robot_ids):
     return output
 
 
-def compute_waypoints(msg, age, navigation, controllers, timing=None, *, progress=None, motions=None, now=None):
+def compute_waypoints(msg, age, navigation, controllers, timing=None, *, progress=None, motions=None, now=None,
+                      tether=None):
     now = time.monotonic() if now is None else now
     timing = {"vision_timeout_s": 1., "max_pose_age_s": .7, **(timing or {})}
     poses = {r['id']: r for r in (msg or {}).get('robots', [])}
@@ -223,6 +226,8 @@ def compute_waypoints(msg, age, navigation, controllers, timing=None, *, progres
         goal = goals.get(str(rid))
         if goal:
             targets[rid] = Target(goal['x'], goal['y'], poses.get(rid, {}).get('heading'))
+            if tether is not None:  # a destination between target_radius_m and the tether's reach: stop short
+                targets[rid] = tether.clamp_target(rid, targets[rid])
     blocked = None
     if navigation is None:
         blocked = "waypoint service unavailable"

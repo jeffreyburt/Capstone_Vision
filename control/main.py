@@ -27,6 +27,7 @@ from .controller import Limits, RobotController
 from .link import RobotLink, VisionListener
 from .planner import FormationPlanner, Target
 from .view_guard import CameraView, ViewGuard
+from .tether import Tether
 from .blackbox import BlackBox
 from .manual import manual_commands
 from .waypoints import WaypointMotion, frame_current, WaypointProgress, compute_waypoints, read_waypoints
@@ -94,6 +95,37 @@ def inside_view(view, target):
         return target
     x, y = view.inward_point(target.x, target.y, VIEW_TARGET_MARGIN_M)
     return Target(x, y, target.heading_deg)
+
+
+def tether_poses(msg, fresh, reckoners, now, timing=None):
+    """{rid: pose} the tether guard judges each robot by this tick: the fresh camera pose, else the dead-reckoned
+    estimate the controller is driving on, else (keyboard driving) the camera's latest pose with a heading."""
+    timing = {**TIMING_DEFAULTS, **(timing or {})}
+    out = {}
+    for r in (msg or {}).get("robots", []):
+        if r.get("heading") is not None and r.get("age", 999) <= timing["max_pose_age_s"]:
+            out[r["id"]] = r
+    for rid, reck in (reckoners or {}).items():
+        if rid not in fresh and reck.pose is not None and reck.t is not None and now - reck.t <= reck.max_s:
+            out[rid] = reck.pose
+    out.update(fresh or {})
+    return out
+
+
+def apply_tether(tether, results, poses, controllers):
+    """Every tick, after the view guard: a robot past its tether's soft radius loses the outward part of its
+    command (control/tether.py). Stops, and robots with no pose this tick, are left as they are."""
+    if tether is None:
+        return results
+    out = {}
+    for rid, (cmd, reason) in results.items():
+        if cmd == STOP:
+            out[rid] = (cmd, reason)
+            continue
+        ctrl = controllers.get(rid)
+        new, limited = tether.guard(rid, poses.get(rid), cmd, ctrl.limits.allow_strafe if ctrl else True)
+        out[rid] = (new, f"{reason}; tether limit" if limited else reason)
+    return out
 
 
 def fresh_poses(msg, msg_age_s, robot_ids, timing=None, compensated_ids=()):
@@ -170,6 +202,9 @@ def compute_commands(msg, msg_age_s, planner, controllers, timing=None, compensa
             targets = {rid: inside_view(view, t) for rid, t in targets.items()}
         targets = planner.assign(targets, {rid: r for rid, r in robots.items() if rid in controllers
                                            and r.get("age", 999) <= timing["max_pose_age_s"]})
+        tether = getattr(planner, "tether", None)
+        if tether is not None:  # safety net: the planner already keeps spots inside the tethers
+            targets = {rid: tether.clamp_target(rid, t) for rid, t in targets.items()}
 
     out = {}
     for rid, ctrl in controllers.items():
@@ -297,6 +332,11 @@ def main(argv=None):
     # returns a robot that left the camera view from their estimate.
     reckoners = {rid: DeadReckoner(float(c.get("dead_reckon_s", 1.5))) for rid in driven}
     guard = ViewGuard(c.get("view_guard"))
+    tether = Tether.from_config(cfg)
+    planner.tether = tether
+    if tether is not None:
+        print(f"Tether limit: {tether.max_radius_m:.2f} m (soft {tether.soft_radius_m:.2f}, targets "
+              f"{tether.target_radius_m:.2f}) from anchors {tether.anchors}")
     period = 1.0 / float(c.get("rate_hz", 10))
 
     vision = VisionListener(int(c.get("vision_port", cfg.get("output", {}).get("port", 5005))))
@@ -359,7 +399,8 @@ def main(argv=None):
                     follow_mode = True
                     for motion in motions.values():motion.halt()
                 else:
-                    targets, results = compute_waypoints(msg, msg_age, nav, controllers, timing, progress=progress, motions=motions)
+                    targets, results = compute_waypoints(msg, msg_age, nav, controllers, timing, progress=progress,
+                                                         motions=motions, tether=tether)
             else:
                 targets, results = compute_commands(msg, msg_age, planner, controllers, timing, compensated_ids, reckoners,
                                                     now, feedforward=c.get("feedforward"))
@@ -374,6 +415,10 @@ def main(argv=None):
                 allow_return=not paused and not manual_mode and (
                     not args.waypoints or follow_mode or (nav or {}).get("armed") is True),
                 user=(u["x"], u["y"]) if u and u.get("age", 999) <= timing.get("user_lost_s", 2.0) else None)
+            # Tether limit, every mode (keyboard included): no outward motion past the soft radius.
+            results = apply_tether(tether, results,
+                                   tether_poses(msg, fresh_poses(msg, msg_age, controllers, timing, compensated_ids)
+                                                if usable else {}, reckoners, now, timing), controllers)
             for rid, (cmd, _) in results.items():  # what was really sent (nothing in a dry run or while paused)
                 reckoners[rid].sent(STOP if paused or not args.arm else cmd, now)
             if args.arm:

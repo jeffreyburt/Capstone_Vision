@@ -215,6 +215,14 @@ control:
     x_limits_m: [-1.9, 1.9]  # robot centres: walls at +-2.25 m minus 0.15 m half robot and 0.20 m clearance
     y_limits_m: [0.6, 6.0]    # never closer than 0.6 m to the camera (its cables and footprint)
     max_turn_deg: 20          # chassis turns at most 20 deg toward the user: rear tags stay square-on (fits failed at ~30 deg)
+  tether:                   # robots are on physical tethers to the camera (control/tether.py, docs/HANDOFF.md)
+    enabled: true
+    max_radius_m: 1.5       # tether reach, robot centre to anchor: dashboard clicks beyond it are rejected
+    soft_radius_m: 1.35     # past this, every tick drops the outward part of the command (inward stays allowed)
+    target_radius_m: 1.3    # formation spots and waypoints are kept this close (clamped onto this circle)
+    anchors:                # per robot, vision floor frame (m). Both tethers go to the camera, at [0, 0]
+      1: [0.0, 0.0]         # (calibrated camera position 2026-11-22: floor (0, 0), lens 0.365 m up)
+      2: [0.0, 0.0]
   view_guard:               # keep robots inside the main camera's view (control/view_guard.py, docs/HANDOFF.md)
     enabled: true           # false = no soft stop / return (vision also stops publishing the view)
     # vision side: the view is computed from the lens + floor calibration, no extra calibration. Heights default to

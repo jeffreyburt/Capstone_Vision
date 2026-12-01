@@ -117,7 +117,7 @@ def test_a_robot_blocked_by_the_camera_view_brings_its_partner_in_too():
 
 def test_near_the_view_edge_the_triangle_turns_rather_than_lose_balance():
     p, view = _view_planner()
-    side, rot = p.layout(-0.8, 1.8)  # even the smallest triangle doesn't fit unturned here
+    side, rot, _ = p.layout(-0.8, 1.8)  # even the smallest triangle doesn't fit unturned here
     assert rot != 0 and side >= 0.8
     t = p.targets_for(-0.8, 1.8)
     d = [math.hypot(v.x + 0.8, v.y - 1.8) for v in t.values()]

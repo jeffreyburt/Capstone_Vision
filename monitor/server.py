@@ -143,7 +143,9 @@ class SystemMonitor:
 
     def __init__(self, cfg, *, ssh=True, ssh_runner=run_ssh, listener=True, start=True):
         self.cfg = cfg
-        self.waypoints = WaypointStore(_int_keys((cfg.get('control') or {}).get('robots')), cfg.get('area'))
+        from control.tether import Tether
+        self.waypoints = WaypointStore(_int_keys((cfg.get('control') or {}).get('robots')), cfg.get('area'),
+                                       Tether.from_config(cfg))  # clicks beyond a tether are rejected
         self.manual = ManualControl(self.waypoints.robot_ids)
         self.mark = {"seq": 0, "note": "", "t": None}  # black-box Mark: control.main records each new seq as an event
         sysc = cfg.get("system") or {}
