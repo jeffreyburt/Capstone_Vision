@@ -217,9 +217,9 @@ control:
     max_turn_deg: 20          # chassis turns at most 20 deg toward the user: rear tags stay square-on (fits failed at ~30 deg)
   tether:                   # robots are on physical tethers to the camera (control/tether.py, docs/HANDOFF.md)
     enabled: true
-    max_radius_m: 1.5       # tether reach, robot centre to anchor: dashboard clicks beyond it are rejected
-    soft_radius_m: 1.35     # past this, every tick drops the outward part of the command (inward stays allowed)
-    target_radius_m: 1.3    # formation spots and waypoints are kept this close (clamped onto this circle)
+    max_radius_m: 2.0       # tether reach, robot centre to anchor: dashboard clicks beyond it are rejected
+    soft_radius_m: 1.85     # past this, every tick drops the outward part of the command (inward stays allowed)
+    target_radius_m: 1.8    # formation spots and waypoints are kept this close (clamped onto this circle)
     anchors:                # per robot, vision floor frame (m). Both tethers go to the camera, at [0, 0]
       1: [0.0, 0.0]         # (calibrated camera position 2026-11-22: floor (0, 0), lens 0.365 m up)
       2: [0.0, 0.0]
