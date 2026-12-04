@@ -18,7 +18,7 @@
       "y": 0.0
     },
     "robot_body_size_m": 0.3,
-    "usable_width_m": 4.5,
+    "usable_width_m": 2.6,
     "wall_clearance_m": 0.2
   },
   "confirmations": {
@@ -140,6 +140,31 @@
       "at": "2026-11-22T14:19:57-05:00",
       "event": "walls-applied",
       "detail": "usable width 4.50 m, robot x limits [-1.9, 1.9]"
+    },
+    {
+      "at": "2026-12-04T08:20:01-05:00",
+      "event": "measurements",
+      "detail": "floor_forward_mid, floor_marker_ids, floor_marker_size_m, floor_tag_spacing_owner_m, lens_height_m"
+    },
+    {
+      "at": "2026-12-04T08:20:01-05:00",
+      "event": "floor-applied",
+      "detail": "dashboard calibration; height 0.385 m"
+    },
+    {
+      "at": "2026-12-04T08:24:30-05:00",
+      "event": "robots-applied",
+      "detail": "dashboard calibration: head tags and Robot 2 head motion"
+    },
+    {
+      "at": "2026-12-04T08:30:00-05:00",
+      "event": "measurements",
+      "detail": "usable_width_m, wall_clearance_m"
+    },
+    {
+      "at": "2026-12-04T08:30:00-05:00",
+      "event": "walls-applied",
+      "detail": "usable width 2.60 m, robot x limits [-0.95, 0.95]"
     }
   ],
   "verification": null,

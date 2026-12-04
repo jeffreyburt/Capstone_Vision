@@ -1,49 +1,49 @@
-status: active_dashboard_calibration_2026-11-22
+status: active_dashboard_calibration_2026-12-04
 head_pose:
   max_rms_px: 5.0
   heading_window_deg:
   - 90
   - 60
   neutral_units:
-  - 688
-  - 687
+  - 693
+  - 694
   degrees_per_unit:
-  - 0.25542
-  - -0.2413
+  - 0.22492
+  - -0.24196
   pan_pivot_m:
-  - -0.0103
-  - 0.0012
+  - -0.0089
+  - -0.0024
   - 0.0
   tilt_pivot_m:
-  - -0.0075
+  - -0.0124
   - 0.0
-  - 0.3147
+  - 0.3231
   markers:
     '2':
       mount: tilt
       center_m:
       - -0.1
-      - -0.0
-      - 0.2843
+      - 0.0
+      - 0.2993
       rotation_vector_rad:
-      - 0.0256
-      - 0.1144
-      - -0.0415
+      - 0.025
+      - 0.0872
+      - -0.0379
     '3':
       mount: pan
       center_m:
-      - -0.0055
-      - -0.1044
-      - 0.2176
+      - -0.0234
+      - -0.1139
+      - 0.2358
       rotation_vector_rad:
-      - 0.0061
-      - 0.0467
-      - -0.0516
+      - 0.0078
+      - 0.0458
+      - -0.0307
       center_only: true
   valid_units:
   - - 327
     - 980
   - - 692
     - 980
-reference_date: '2026-11-22'
+reference_date: '2026-12-04'
 user_rear_offset_m: -0.14

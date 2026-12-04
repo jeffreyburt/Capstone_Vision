@@ -52,7 +52,7 @@ calibration:
     tilt_source: estimated from side markers assuming configured 0.30 m marker-center height; roll assumed zero
 
 markers:
-  corner_blur_px: 0.0  # px detected squares look larger (dashboard floor calibration)
+  corner_blur_px: 0.63  # px detected squares look larger (dashboard floor calibration)
   dictionary: DICT_4X4_50   # any cv2.aruco dictionary name, e.g. DICT_APRILTAG_36h11
   adaptive_thresh_constant: 3  # rear tags near dark connectors need a lower threshold bias than OpenCV's 7
   size_m: 0.10              # edge length of the BLACK square, measured on the print
@@ -67,19 +67,19 @@ robots:
     head_pose:  # written by the dashboard calibration
       max_rms_px: 5.0
       heading_window_deg: [90, 60]
-      neutral_units: [688, 687]
-      degrees_per_unit: [0.25542, -0.2413]
-      pan_pivot_m: [-0.0103, 0.0012, 0.0]
-      tilt_pivot_m: [-0.0075, 0.0, 0.3147]
+      neutral_units: [693, 694]
+      degrees_per_unit: [0.22492, -0.24196]
+      pan_pivot_m: [-0.0089, -0.0024, 0.0]
+      tilt_pivot_m: [-0.0124, 0.0, 0.3231]
       markers:
         '2':
           mount: tilt
-          center_m: [-0.1, -0.0, 0.2843]
-          rotation_vector_rad: [0.0256, 0.1144, -0.0415]
+          center_m: [-0.1, 0.0, 0.2993]
+          rotation_vector_rad: [0.025, 0.0872, -0.0379]
         '3':
           mount: pan
-          center_m: [-0.0055, -0.1044, 0.2176]
-          rotation_vector_rad: [0.0061, 0.0467, -0.0516]
+          center_m: [-0.0234, -0.1139, 0.2358]
+          rotation_vector_rad: [0.0078, 0.0458, -0.0307]
           center_only: true
       valid_units:
       - [327, 980]
@@ -91,19 +91,19 @@ robots:
     head_pose:  # written by the dashboard calibration
       max_rms_px: 8.0
       heading_window_deg: [90, 60]
-      neutral_units: [397, 740]
-      degrees_per_unit: [0.23996, 0.2471]
-      pan_pivot_m: [-0.0203, 0.0178, 0.0]
-      tilt_pivot_m: [-0.0125, 0.0, 0.2972]
+      neutral_units: [406, 738]
+      degrees_per_unit: [0.22135, 0.2477]
+      pan_pivot_m: [-0.0221, 0.0085, 0.0]
+      tilt_pivot_m: [-0.0175, 0.0, 0.314]
       markers:
         '6':
           mount: tilt
-          center_m: [-0.1, -0.0, 0.2707]
-          rotation_vector_rad: [0.0348, 0.0164, 0.0505]
+          center_m: [-0.1, 0.0, 0.2967]
+          rotation_vector_rad: [0.0366, 0.0093, 0.0003]
         '5':
           mount: pan
-          center_m: [-0.0257, 0.1271, 0.2121]
-          rotation_vector_rad: [0.0217, 0.048, 0.0193]
+          center_m: [-0.0226, 0.1284, 0.2386]
+          rotation_vector_rad: [0.0099, 0.0602, -0.0439]
           center_only: true
       valid_units:
       - [141, 641]
@@ -200,8 +200,8 @@ control:
         yaw_tolerance_deg: 12.0  # ...and ~±10° heading spread; 2.0 made the chassis chase that noise
         allow_strafe: true
   formation:                # listening triangle: user at one corner, the speakers at the other two
-    usable_width_m: 4.5  # usable space centred on the camera (dashboard calibration)
-    line_y_m: 1.0  # robots' line: distance in front of the camera (dashboard calibration)
+    usable_width_m: 2.6  # usable space centred on the camera (dashboard calibration)
+    line_y_m: 0.5  # robots' line: distance in front of the camera (dashboard calibration)
                             # opens as they walk away and closes as they come nearer; if it would cross x_limits_m the robots
                             # step forward off the line (still equilateral) and return when it fits. Remove for a fixed size.
     min_side_m: 0.8         # never closer than this to the user (or each other)
@@ -212,7 +212,7 @@ control:
     # Hallway (2026-11-21 floor calibration): walls at x = -0.87 (left) and +0.90 (right) m, parallel to +y.
     # Robot centers stay 0.35 m inside each wall (0.15 m half body + 0.20 m clearance). The triangle keeps its
     # exact shape while the user is within ~0.05 m of the hallway center line; further off, targets are clamped here.
-    x_limits_m: [-1.9, 1.9]  # robot centres: walls at +-2.25 m minus 0.15 m half robot and 0.20 m clearance
+    x_limits_m: [-0.95, 0.95]  # robot centres: walls at +-1.30 m minus 0.15 m half robot and 0.20 m clearance
     y_limits_m: [0.6, 6.0]    # never closer than 0.6 m to the camera (its cables and footprint)
     max_turn_deg: 20          # chassis turns at most 20 deg toward the user: rear tags stay square-on (fits failed at ~30 deg)
   tether:                   # robots are on physical tethers to the camera (control/tether.py, docs/HANDOFF.md)
