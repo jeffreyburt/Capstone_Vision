@@ -23,7 +23,7 @@ import time
 from monitor.beacon import StatusBeacon, status_port
 from vision.config import load_config
 
-from .controller import Limits, RobotController
+from .controller import Limits, RobotController, bystander_obstacles
 from .link import RobotLink, VisionListener
 from .planner import FormationPlanner, Target
 from .view_guard import CameraView, ViewGuard
@@ -252,6 +252,8 @@ def compute_commands(msg, msg_age_s, planner, controllers, timing=None, compensa
         obstacles = [(user[0], user[1], lim.keep_out_m)]
         obstacles += [(o["x"], o["y"], lim.robot_clearance_m) for oid, o in robots.items()
                       if oid != rid and o["age"] <= timing["max_pose_age_s"]]
+        obstacles += bystander_obstacles(msg, lim.bystander_keep_out_m,
+                                         [(o["x"], o["y"]) for o in robots.values()] + [(pose["x"], pose["y"])], user)
         cmd = ctrl.command(pose, targets[rid], obstacles, ff)
         held = problem is None and (pose.get("heading_age") or 0) > timing["max_heading_age_s"]
         if held:

@@ -69,6 +69,7 @@ class GuiServer:
         self._state = {"message": None, "scene": None, "fps": None, "streams": {}}
         self.calib = LensCalibrator(resolve_path(cfg, cfg["calibration"]["intrinsics"]))
         self.intrinsics_changed = False  # set after a calibration; the main loop reloads the geometry
+        self.user_repick = False  # POST /user/repick: the main loop tells the pipeline to pick the user again
 
         names = [n for n in (robot_streams if robot_streams is not None else cfg.get("streams", {})) if n != "birdseye"]
         self.rx = None
@@ -120,6 +121,10 @@ class GuiServer:
 
             def do_POST(self):
                 path = self.path.split("?")[0]
+                if path == "/user/repick":  # dashboard "Re-pick user" (relayed by the system GUI)
+                    server.user_repick = True
+                    self._send(200, "application/json", b'{"ok": true}')
+                    return
                 if not path.startswith("/calib/"):
                     self.send_error(404)
                     return

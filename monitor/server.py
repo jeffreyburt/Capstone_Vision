@@ -695,6 +695,26 @@ def make_server(monitor, relay, host, port, calibration=None, heads=None):
                 except (ValueError, TypeError) as error:
                     self._send(400, 'application/json', json.dumps({'error': str(error)}).encode())
                 return
+            if self.path == '/api/user/repick':
+                # "Re-pick user" (crowds): the tracked user is the wrong person; vision picks again (vision/gui.py).
+                origin = self.headers.get('Origin')
+                if origin and origin != 'http://' + self.headers.get('Host', ''):
+                    self.send_error(403)
+                    return
+                (vmsg, vage), _ = monitor.heartbeats()
+                port = (assess.heartbeat(vmsg, vage) or {}).get('gui_port')
+                if not port:
+                    self._send(409, 'application/json', json.dumps(
+                        {'error': 'vision is not running with --gui; cannot re-pick the user'}).encode())
+                    return
+                try:
+                    req = urllib.request.Request(f'http://127.0.0.1:{int(port)}/user/repick', data=b'', method='POST')
+                    with urllib.request.urlopen(req, timeout=2) as r:
+                        r.read()
+                    self._send(200, 'application/json', b'{"ok": true}')
+                except OSError as error:
+                    self._send(502, 'application/json', json.dumps({'error': f'vision did not answer: {error}'}).encode())
+                return
             if self.path.startswith('/api/autocal/'):
                 self._autocal_post()
                 return

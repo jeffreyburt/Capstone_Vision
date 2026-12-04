@@ -57,6 +57,10 @@ class VisionPipeline:
         self.user_tracker = UserTracker(cfg.get("user_tracking", cfg.get("tracking")),
                                         (cfg.get("people") or {}).get("user_area") or cfg.get("area"))
         self.last_candidates = []  # every located person of the newest detection run (for the black box)
+        self.last_people_t = None  # frame time of that run
+        self._repick = False       # set by repick_user()
+        # Crowds: a person whose feet are behind a nearer person is placed by the head (people.hide_feet).
+        self.people_hide_feet = bool((cfg.get("people") or {}).get("hide_feet", True))
         self.geometry = geometry
         self._geometry_loaded = geometry is not None
         self._view_for, self.view = None, None  # camera view polygon for the current geometry (see camera_view)
@@ -135,6 +139,9 @@ class VisionPipeline:
         self.tracker.update(t, observations)
 
         user_obs = None
+        if self._repick:
+            self._repick = False
+            self.user_tracker.repick(t)
         got = self._people_step(frame, t)
         if got is not None:
             t_det, self.last_people = got
@@ -143,20 +150,26 @@ class VisionPipeline:
                 detections = self.last_people
                 if self.geometry.approximation:
                     detections = [d for d in detections if d.box[3] < frame.shape[0] - 3]
-                from .people import robot_image_boxes
+                from .people import hiding_people, robot_image_boxes
                 # Feet behind a robot: place that person by the head at the user's learned height instead.
                 occluders = robot_image_boxes(self.geometry, [r for r in self.tracker.state(t) if r["age"] <= 0.5])
                 head_m = self.user_tracker.head_height(self.head_height_m)
-                cands = [locate_person(d, self.geometry, frame.shape[0], head_m, occluders=occluders)
+                # Crowds: feet behind a nearer person are not feet either (same head placement).
+                cands = [locate_person(d, self.geometry, frame.shape[0], head_m, occluders=occluders,
+                                       person_boxes=hiding_people(d, detections, frame.shape[0])
+                                       if self.people_hide_feet else ())
                          for d in detections]
                 cands = [c for c in cands if c is not None and self._in_area(c.x, c.y)]
                 user_obs = self.user_tracker.update(t_det, cands)
                 self.last_candidates = [{"x": round(c.x, 3), "y": round(c.y, 3), "c": round(c.confidence, 2),
                                          "feet": c.from_feet, "user": c is user_obs} for c in cands]
+                self.last_people_t = t_det
 
         message = make_message(t, self.frame_index, self.tracker.state(t), self.user_tracker.state(t))
         if self.last_candidates:
             message["people"] = self.last_candidates
+            # How old that detection run is: control treats these people as keep-out obstacles only while fresh.
+            message["people_age"] = round(max(0.0, t - self.last_people_t), 3)
         if self._view_for is not self.geometry:
             self._view_for, self.view = self.geometry, camera_view(self.cfg, self.geometry, self.specs)
         if self.view is not None:
@@ -209,6 +222,11 @@ class VisionPipeline:
         result = FrameResult(t, self.frame_index, markers, observations, self.last_people, user_obs, message)
         self.frame_index += 1
         return result
+
+    def repick_user(self):
+        """Dashboard "Re-pick user": on the next frame, drop the tracked user (the wrong person) and pick again
+        (see UserTracker.repick). Safe to call from another thread."""
+        self._repick = True
 
     def reload_geometry(self):
         """Re-read the calibration files on the next frame (e.g. after a new lens calibration)."""

@@ -131,6 +131,7 @@ people:
   # Only people in here can become the user: the hallway (usable width 3 m + margin), not people far behind.
   # 2026-11-22 black box: the "user" sat on background people at y 8-9 m (and once x -4.5) for minutes.
   user_area: {x: [-2.0, 2.0], y: [0.3, 7.0]}
+  hide_feet: true           # crowds: feet behind a nearer person's box -> place by the head (false = old behavior)
 
 user_tracking:
   alpha: 0.6               # user smoothing (was 0.4): less lag
@@ -140,6 +141,10 @@ user_tracking:
   forget_after_s: 5.0       # a lost user is re-acquired near their last position until then
   walk_speed_m_s: 0.5       # ...the search radius growing this fast after lost_after_s (1.0 + 0.5 m/s)
   confirm_frames: 2         # a new user (nearest person to the camera) must be seen in this many detections in a row
+  # Crowds (2026-12-04): right after a sighting only someone within gate_m + gate_speed_m_s * (time since) of the
+  # predicted user counts (at most max_jump_m), so a passer-by can't take over the track. gate_speed_m_s: 0 = off.
+  gate_m: 0.4
+  gate_speed_m_s: 1.5
 
 tracking:
   alpha: 0.6                # position smoothing: 1.0 = raw measurements, lower = smoother/laggier (was 0.5)
@@ -253,6 +258,7 @@ control:
     yaw_tolerance_deg: 5
     keep_out_m: 0.8         # robots never move toward the user when closer than this
     robot_clearance_m: 0.6  # ...or toward each other when closer than this (center to center)
+    bystander_keep_out_m: 0.5  # ...or toward any other person the camera sees (crowds, 2026-12-04); 0 = off
     drive_heading_deadband_deg: 5
     drive_alignment_release_deg: 45
     reverse_hysteresis_deg: 20

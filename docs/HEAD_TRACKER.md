@@ -80,6 +80,13 @@ forth, following the main-camera bearing about 0.6 s late and overshooting.
   track. The main-camera aim only takes over after 0.5 s without a face.
 - **Black box:** it now records each head's mode, what aimed it (`source`: head camera, main camera or
   prediction) and `faceAge`. `tools/blackbox.py summary` shows "head aimed by, while driving / stopped".
+- **Several faces (crowds, 2026-12-04; dashboard only, nothing deployed to the robots):** the head used to follow
+  the face nearest the last one (else the largest), so with bystanders in view it could stay on a stranger for
+  good. With two or more faces, `pickFace` in `monitor/page.html` now asks the main camera where the user is in
+  this head's image (`/api/head/<key>/aim`, at most every 250 ms) and keeps the current face unless another one
+  is nearer that aim by 0.15 of the frame width. One face, or no main-camera aim: unchanged. The robots' own head pages
+  (`head_tracker/assets/head_detection.mjs`) are unchanged. Checked in a browser (8 selection cases); not yet on
+  the robots with a crowd.
 
 Deployed to both robots; the previous copies are in `bak-2026-11-22-exposure/`.
 

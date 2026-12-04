@@ -127,6 +127,10 @@ def main(argv=None):
                     gui.calib.draw(overlay)
                 gui.update(overlay, result.message, fps, raw=frame)
                 last_gui = now
+                if gui.user_repick:  # dashboard "Re-pick user": the tracked user was the wrong person
+                    gui.user_repick = False
+                    pipeline.repick_user()
+                    print("Re-picking the user (dashboard): the person nearest the camera, not the previous one")
                 if gui.intrinsics_changed:  # new lens calibration saved: use it from the next frame
                     gui.intrinsics_changed = False
                     pipeline.reload_geometry()
