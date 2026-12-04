@@ -60,6 +60,8 @@ background things that aren't faces.
   94–117 px, and the zoomed crop then followed it once the user left.
 
 **Exposure follows the face** (`camera_feed.meter`, `head_tracker/camera_feed.py`):
+- *Since the afternoon, a face switches to the face lock described below; the EV stepping here is only used
+  before the first face.*
 - Each observation from the dashboard carries `luma`, the mean brightness (0–1) of the middle of the face. With no
   face found, it is the brightness of the spot where the main camera puts the face.
 - The robot steps `ExposureValue` toward 0.5 for a face, or 0.45 for the aim spot, by at most 0.3 stop every
@@ -87,6 +89,45 @@ dashboard page: the brightness reading and the face filter run in the page. An o
 the robots then relax to 0.
 
 Tests: `tests/test_face_exposure.py`.
+
+### Face lock: exposure held while the face is lost (2026-12-04, afternoon)
+
+**Report:** exposure control worked poorly on Robot 1.
+
+**Black box, 13:04–13:10:**
+- While Robot 1 lost the face, its auto-exposure brightened toward the dark background. It went from about 5 ms at
+  gain 2 to 33 ms at gain 6–8, about 25× brighter (`exposure_ms × gain` 10 → 260).
+- When the face came back it was blown out. The detector missed it, the aim spot read dark, and +1 EV pushed the
+  same way. The face stayed lost for up to 26 s at a time.
+- Robot 2 was seldom turned away long enough for this to show.
+
+**The cause:** metering compensation alone can't stop this, because auto-exposure meters the whole picture.
+
+**The fix** (`CameraFeed.meter`, `head_tracker/camera_feed.py`):
+- **The first face switches auto-exposure off.** The first face measured while tracking turns auto-exposure off
+  (`AeEnable` False). From then on, the robot sets shutter and gain itself from the face's brightness, toward 0.5.
+  Each step corrects 70% of the error, at most 0.6 stop per step, with a 0.25-stop deadband.
+- **Shutter first, then gain.** Shutter goes up to 10 ms first, then gain 1–8, then a longer shutter (motion blur).
+- **No face: the exposure holds.** The aim spot (where the main camera says the face is) may move it at most 1 stop
+  (`LOCK_BAND_STOPS`) from the exposure last set from the face.
+- **Stale frames are ignored.** A frame captured less than 0.15 s after a change still shows the old exposure, so
+  its reading is skipped. The observation's `frameTime` now reaches `meter()`.
+- **Tracking stops: back to auto-exposure.** With no observations for 3 s, auto-exposure comes back on with the
+  current EV. Before any face has been seen, the old EV metering from the aim spot is still used.
+- **Where to see it.** `camera.locked` and `camera.exposure.locked` in the robot's state show the mode, and the
+  black box records it with the exposure.
+
+**Checked on Robot 1's camera:**
+- Locking on a washed-out face went from gain 3.08 to 2.02 (−0.6 stop) at 10 ms.
+- A dark aim spot raised it only by the capped step.
+- Release returned control to auto-exposure.
+- Not yet checked: a full tracking run with the user in front of Robot 1.
+
+**Bug found while deploying:** the metadata loop now runs every 0.25 s instead of 1 s. Its "camera stopped
+delivering frames" check then fired before the first frame arrived, so both cameras restarted every ~5 s. It now
+waits 3 s after start. `test_the_camera_is_not_restarted_while_its_first_frame_is_on_the_way` covers it.
+
+Deployed to both robots. The previous copies are in `bak-2026-12-04-facelock/`.
 
 ## Head tracking lost while driving (2026-11-22)
 
