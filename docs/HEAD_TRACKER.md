@@ -47,6 +47,47 @@ image, and **Engage torque / Start tracking / Stop tracking / Disengage torque**
   signs pan -1 / tilt +1, tilt 433–812, prediction 0.8 s). Observations were accepted; frame fetch plus detection
   took about 40 ms. Tests: `tests/test_heads.py`.
 
+## Strong light on the face, and things that aren't faces (2026-12-04)
+
+**Report:** in the new room, light hits the user head-on and head tracking suffered. It also locked onto
+background things that aren't faces.
+
+**Measured live:**
+- **Washed-out faces:** the fixed +1 stop of exposure compensation (chosen on 2026-11-22 for a face backlit by
+  ceiling lights) washed the face out against the dark ceiling. Robot 2 found the face in 1 of 25 frames. Its
+  camera reported 81 lux and ran 33 ms at gain 7.5, with 9–12% of the frame clipped.
+- **False faces:** real faces scored 0.76–0.92 and were about 37–44 px wide. A lit wall scored 0.62–0.69 at
+  94–117 px, and the zoomed crop then followed it once the user left.
+
+**Exposure follows the face** (`camera_feed.meter`, `head_tracker/camera_feed.py`):
+- Each observation from the dashboard carries `luma`, the mean brightness (0–1) of the middle of the face. With no
+  face found, it is the brightness of the spot where the main camera puts the face.
+- The robot steps `ExposureValue` toward 0.5 for a face, or 0.45 for the aim spot, by at most 0.3 stop every
+  0.25 s, with a 0.25-stop deadband, within −2.5…+1.0. It starts at 0 (`DEFAULT_EV`).
+- With nothing to meter for 1.5 s, it eases back toward 0.
+- The image centre is not used. With the face off-centre it metered the dark ceiling, so the exposure climbed to
+  33 ms at gain 11.8 and washed the face out further.
+- `camera.ev` in the robot's state shows the current value.
+
+**Plausible faces only** (`plausibleFaces`, `monitor/page.html`):
+- A box near the face being followed needs the detector's usual 0.6.
+- Anywhere else, a box needs a score of 0.75 (`STRONG_FACE`) and must appear in two frames in a row.
+- Boxes wider than 60% of the frame are dropped, and so is any box outside 0.45–2.2× the expected face width.
+  The main-camera aim now also returns `face_frac` and `distance_m`: a 0.15 m face at the user's distance,
+  across the head camera's field of view (`units_per_frame` × `degrees_per_unit`).
+
+**Checked live:**
+- Robot 2, with the user front-lit, went from 1 detection in 25 frames to being aimed by its own camera 84% of the
+  time, with EV at about −2. The measured face width was 8.1% of the image against 6.8% expected.
+- A later run had no cooperating face in view: the "user" was a seated person, height 1.01 m. So the filter and
+  the aim-spot metering are not yet checked on a standing user in this room.
+
+The robots' head files are deployed; the previous copies are in `bak-2026-12-04-faceexposure/`. Reload any open
+dashboard page: the brightness reading and the face filter run in the page. An old page sends no brightness, and
+the robots then relax to 0.
+
+Tests: `tests/test_face_exposure.py`.
+
 ## Head tracking lost while driving (2026-11-22)
 
 **Report:** while the robots drive, the heads stop tracking, then re-find the user once the robots stop.

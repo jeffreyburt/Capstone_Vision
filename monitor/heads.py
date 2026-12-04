@@ -183,6 +183,9 @@ UNITS_PER_FRAME = (170.0, 117.0)  # servo units across the robot camera image (m
 FACE_BELOW_TOP_M = 0.12           # face centre below the top of the head
 
 
+FACE_WIDTH_M = 0.15  # face width the dashboard's size check expects (BlazeFace boxes are about face width)
+
+
 def aim_from_main_camera(head_pose, robot, user, positions, signs, limits=None, units_per_frame=UNITS_PER_FRAME,
                          speaker_offset_m=0.0):
     """Where the user's face should appear in the robot's head camera, from the main camera's view.
@@ -213,4 +216,11 @@ def aim_from_main_camera(head_pose, robot, user, positions, signs, limits=None, 
         units = [min(max(u, lo), hi) for u, (lo, hi) in zip(units, limits)]
     center = [max(-.5, min(1.5, .5 + (t - p) / (s * u)))
               for t, p, s, u in zip(units, positions, signs, units_per_frame)]
-    return {"center": center, "units": [round(u, 1) for u in units]}
+    # How wide the face should look in the head camera (fraction of the image width): the dashboard drops "faces"
+    # far larger or smaller than that (a lit wall, a lamp). The camera's field of view is units_per_frame servo
+    # units across the image at degrees_per_unit each.
+    hfov = math.radians(abs(units_per_frame[0] * dpu[0]))
+    range_m = math.hypot(distance, face_z - tilt_z)
+    face_frac = 2 * math.atan(FACE_WIDTH_M / 2 / range_m) / hfov if hfov > 0 else None
+    return {"center": center, "units": [round(u, 1) for u in units], "distance_m": round(range_m, 2),
+            "face_frac": None if face_frac is None else round(face_frac, 3)}

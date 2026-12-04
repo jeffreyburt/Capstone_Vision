@@ -8,10 +8,10 @@ import argparse
 import socket
 if __package__:
  from .tracking_control import validate as validate_tracking, correction, approach, aim_offset_fraction, search_pattern, SEARCH_SPEED, TargetMemory, image_to_servo, servo_to_image
- from .camera_feed import CameraFeed, parse_size as parse_camera_size, DEFAULT_EXPOSURE, DEFAULT_EV
+ from .camera_feed import CameraFeed, parse_size as parse_camera_size, DEFAULT_EXPOSURE, DEFAULT_EV, FACE_TARGET, CENTRE_TARGET
 else:
  from tracking_control import validate as validate_tracking, correction, approach, aim_offset_fraction, search_pattern, SEARCH_SPEED, TargetMemory, image_to_servo, servo_to_image
- from camera_feed import CameraFeed, parse_size as parse_camera_size, DEFAULT_EXPOSURE, DEFAULT_EV
+ from camera_feed import CameraFeed, parse_size as parse_camera_size, DEFAULT_EXPOSURE, DEFAULT_EV, FACE_TARGET, CENTRE_TARGET
 camera_feed=None
 
 def servo_port():
@@ -331,6 +331,8 @@ class Handler(BaseHTTPRequestHandler):
     else:
      center=data.get('center');stamp=data.get('frameTime');face_size=data.get('size')
      source=data.get('source') if data.get('source') in ('head camera','main camera','prediction') else None
+     luma=data.get('luma')
+     if luma is not None and (type(luma) not in (int,float) or not math.isfinite(luma) or not 0<=luma<=1):raise ValueError('Invalid brightness')
      if face_size is not None and (type(face_size) not in (int,float) or not math.isfinite(face_size) or not 0<face_size<=1):raise ValueError('Invalid face size')
      # Up to half a frame beyond the edges: the main camera can aim at a person the head camera cannot see yet.
      if center is not None and (not isinstance(center,list) or len(center)!=2 or any(type(v) not in (int,float) or not math.isfinite(v) or not -.5<=v<=1.5 for v in center)):raise ValueError('Invalid face center')
@@ -341,6 +343,8 @@ class Handler(BaseHTTPRequestHandler):
         tracking_observation={'center':center,'received':time.monotonic(),'frameTime':stamp,'size':face_size,
                               'source':source}
         if source=='head camera' and center is not None:state['tracking']['faceTime']=stamp
+     if camera_feed is not None and state['tracking']['active']:  # expose for the face (or where it should be); none: relax
+      camera_feed.meter(luma,FACE_TARGET if data.get('lumaSource')=='face' else CENTRE_TARGET)
    except (ValueError,TypeError,AttributeError) as error:self.send_error(400,str(error));return
   elif self.path=='/api/capture':
    with lock:

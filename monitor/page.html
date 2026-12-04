@@ -1081,7 +1081,7 @@ async function mainCameraAim(h) {
   if (!h.aimCache || now - h.aimCache.t > AIM_REFRESH_MS) {
     try {
       const a = await (await fetch(`/api/head/${h.key}/aim`, { cache: "no-store", signal: AbortSignal.timeout(800) })).json();
-      h.aimCache = { t: now, center: a.center || null, reason: a.reason || null };
+      h.aimCache = { t: now, center: a.center || null, reason: a.reason || null, faceFrac: a.face_frac || null };
     } catch (e) { h.aimCache = { t: now, center: null, reason: "main camera aim unavailable" }; }
   }
   return h.aimCache;
@@ -1099,10 +1099,49 @@ function detectFaces(frame, focus) {
   crop.width = 256; crop.height = Math.round(ch * scale);
   crop.getContext("2d").drawImage(frame, x0, y0, cw, ch, 0, 0, crop.width, crop.height);
   const zoomed = window.faceDetect(crop).map(d => { const b = d.boundingBox;
-    return { originX: x0 + b.originX / scale, originY: y0 + b.originY / scale, width: b.width / scale, height: b.height / scale }; });
-  const whole = window.faceDetect(frame).map(d => d.boundingBox);
+    return { originX: x0 + b.originX / scale, originY: y0 + b.originY / scale, width: b.width / scale, height: b.height / scale,
+             score: d.categories[0].score }; });
+  const whole = window.faceDetect(frame).map(d => ({ ...d.boundingBox, score: d.categories[0].score }));
   const same = (a, b) => Math.hypot(a.originX + a.width / 2 - b.originX - b.width / 2, a.originY + a.height / 2 - b.originY - b.height / 2) < Math.max(a.width, b.width) / 2;
   return [...zoomed, ...whole.filter(b => !zoomed.some(z => same(z, b)))];
+}
+// Not every box the detector returns is a face. Measured 2026-12-04 under strong light: real faces scored 0.76-0.92
+// and were ~37-44 px wide, while a lit wall scored 0.62-0.69 at 94-117 px and the zoomed crop then followed it.
+// So: a box near the face being followed needs the usual score; anywhere else it needs STRONG_FACE and two frames in
+// a row; and with the main camera's distance to the user, a box far from the expected face size is dropped.
+const STRONG_FACE = 0.75, FACE_SIZE_RANGE = [0.45, 2.2], MAX_FACE_FRACTION = 0.6;
+function plausibleFaces(h, boxes, W, expectedFrac) {
+  const recent = h.lastPx && h.lastW && Date.now() - (h.faceAt || 0) < 1000;
+  const near = b => recent && Math.hypot(b.originX + b.width / 2 - h.lastPx[0], b.originY + b.height / 2 - h.lastPx[1]) < 1.5 * h.lastW
+                    && b.width > 0.6 * h.lastW && b.width < 1.7 * h.lastW;
+  const kept = boxes.filter(b => {
+    const frac = b.width / W;
+    if (frac > MAX_FACE_FRACTION) return false;
+    if (expectedFrac && (frac < FACE_SIZE_RANGE[0] * expectedFrac || frac > FACE_SIZE_RANGE[1] * expectedFrac)) return false;
+    return near(b) || b.score >= STRONG_FACE;
+  });
+  // A face somewhere new must show up in two frames in a row (one-frame flickers on the background are dropped).
+  const fresh = kept.filter(b => !near(b));
+  const confirmed = fresh.filter(b => (h.candidates || []).some(c => Math.hypot(c[0] - b.originX - b.width / 2, c[1] - b.originY - b.height / 2) < Math.max(12, b.width)));
+  h.candidates = fresh.map(b => [b.originX + b.width / 2, b.originY + b.height / 2]);
+  return kept.filter(b => near(b) || confirmed.includes(b));
+}
+// Mean brightness (0-1) of the face (its middle, without hair and background) or, with no face, of the spot where
+// the main camera says the face should be. Sent with each observation: the robot sets its exposure from it
+// (camera_feed.meter). Not the image centre: with the face off-centre that metered the ceiling and drove the
+// exposure up until the face washed out (Robot 1, 2026-12-04). No face and no aim in view: null (robot relaxes).
+function faceLuma(canvas, box, aim, faceFrac) {
+  const W = canvas.width, H = canvas.height;
+  if (!box && !(aim && aim[0] > 0.05 && aim[0] < 0.95 && aim[1] > 0.05 && aim[1] < 0.95)) return null;
+  const side = W * Math.max(0.08, Math.min(0.3, (faceFrac || 0.12) * 0.8));
+  const [x, y, w, hh] = box ? [box.originX + box.width * 0.25, box.originY + box.height * 0.2, box.width * 0.5, box.height * 0.6]
+                            : [aim[0] * W - side / 2, aim[1] * H - side / 2, side, side];
+  const x0 = Math.max(0, Math.floor(x)), y0 = Math.max(0, Math.floor(y));
+  const w0 = Math.max(1, Math.min(W - x0, Math.round(w))), h0 = Math.max(1, Math.min(H - y0, Math.round(hh)));
+  const px = canvas.getContext("2d").getImageData(x0, y0, w0, h0).data;
+  let sum = 0, n = 0;
+  for (let i = 0; i < px.length; i += 8) { sum += 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2]; n++; }
+  return n ? sum / n / 255 : null;
 }
 async function headDetectLoop(h) {
   let wait = 300;
@@ -1125,14 +1164,18 @@ async function headDetectLoop(h) {
     g.setTransform(-1, 0, 0, -1, W, H); g.drawImage(bitmap, 0, 0, W, H); g.resetTransform(); bitmap.close();  // camera is mounted upside down
     // Whole frame plus a zoomed crop around where the face was (else the image centre, where tracking keeps it).
     const focus = h.lastPx && Date.now() - (h.faceAt || 0) < 1000 ? h.lastPx : [W / 2, H / 2];
-    const faces = detectFaces(headInput, focus).map(b => ({
+    const aimed = tracking ? await mainCameraAim(h) : null;  // cached; also says how big the face should look
+    const raw = detectFaces(headInput, focus);
+    const kept = plausibleFaces(h, raw, W, aimed?.faceFrac);
+    const faces = kept.map(b => ({ score: b.score, raw: b,
       box: { originX: b.originX * sx, originY: b.originY * sy, width: b.width * sx, height: b.height * sy },
       center: [Math.min(1, Math.max(0, (b.originX + b.width / 2) / W)), Math.min(1, Math.max(0, (b.originY + b.height / 2) / H))],
       area: b.width * b.height * sx * sy, px: [b.originX + b.width / 2, b.originY + b.height / 2] }));
-    const aim = tracking && faces.length > 1 ? (await mainCameraAim(h)).center : null;
+    const aim = faces.length > 1 ? aimed?.center : null;
     faces.splice(0, faces.length, ...pickFace(faces, h.last, aim));
     h.last = faces[0]?.center || null;
-    if (faces[0]) h.lastPx = faces[0].px;
+    if (faces[0]) { h.lastPx = faces[0].px; h.lastW = faces[0].raw.width; }
+    h.rejected = raw.length - kept.length;
     if (tracking) {
       // The head camera's own face detection wins. A face missed for a moment (a shake while the chassis drives)
       // leaves the robot to predict from its recent track; only after FACE_GRACE_MS without one does the main
@@ -1148,7 +1191,8 @@ async function headDetectLoop(h) {
       }
       const o = await fetch(`/api/head/${h.key}/observation`, { method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ center, size: h.source === "head camera" ? faces[0].box.width / 640 : null, frameTime, target: "face",
-                               source: h.source }),
+                               source: h.source, luma: faceLuma(headInput, faces[0]?.raw, aimed?.center, aimed?.faceFrac),
+                               lumaSource: faces[0] ? "face" : "aim" }),
         signal: AbortSignal.timeout(1000) });
       if (!(await o.json()).ok) throw Error("tracking paused: frame too old or controller unavailable");
     }
