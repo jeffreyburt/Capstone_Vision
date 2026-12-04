@@ -36,6 +36,7 @@ class Limits:
     yaw_tolerance_deg: float = 5.0
     keep_out_m: float = 0.8         # never move toward the user when closer than this
     robot_clearance_m: float = 0.6  # ...or toward another robot when closer than this (center to center)
+    bystander_keep_out_m: float = 0.5  # ...or toward any other person the camera sees (crowds); 0 = off
     allow_strafe: bool = True       # False: turn-then-drive, never sideways (no-strafe mode)
     allow_reverse: bool = True      # no-strafe mode may drive backward instead of turning around
     drive_heading_deadband_deg: float = 0.0
@@ -76,6 +77,36 @@ def remove_approach(vx, vy, x, y, obstacles):
         if toward < 0:
             vx, vy = vx - toward * nx, vy - toward * ny
     return vx, vy
+
+
+BYSTANDER_MAX_AGE_S = 1.0  # people from an older person-detection run are not trusted as obstacles
+BYSTANDER_SELF_M = 0.3     # a "person" this close to a robot centre is the robot itself (or misplaced): skipped
+BYSTANDER_USER_M = 0.4     # ...this close to the tracked user is the user's own detection (already kept out)
+
+
+def bystander_obstacles(msg, radius, robots=(), user=None):
+    """Every other person in the vision message (`people`, see vision/pipeline.py) as (x, y, radius) keep-outs,
+    so robots never drive toward a bystander, only toward the user's formation spot. robots: [(x, y)] of the
+    robots, user: (x, y) of the tracked user or None. Empty when radius <= 0 or the detection run is stale."""
+    if not msg or radius <= 0:
+        return []
+    age = msg.get("people_age")
+    if age is not None and age > BYSTANDER_MAX_AGE_S:
+        return []
+    out = []
+    for p in msg.get("people") or ():
+        try:
+            x, y = float(p["x"]), float(p["y"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if p.get("user") or not (math.isfinite(x) and math.isfinite(y)):
+            continue
+        if user is not None and math.hypot(x - user[0], y - user[1]) < BYSTANDER_USER_M:
+            continue
+        if any(math.hypot(x - rx, y - ry) < BYSTANDER_SELF_M for rx, ry in robots):
+            continue
+        out.append((x, y, radius))
+    return out
 
 
 class RobotController:

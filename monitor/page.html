@@ -170,6 +170,7 @@
         <label>Selected robot <select id="waypoint-robot"><option value="1">Robot 1</option><option value="2">Robot 2</option></select></label>
         <label><input type="checkbox" id="navigation-arm"> Enable click driving</label>
         <label title="Both robots keep an equilateral triangle with you, inside the hallway limits"><input type="checkbox" id="navigation-follow"> Follow user</label>
+        <button id="user-repick" title="Crowds: the robots follow the wrong person. Forget them; the person nearest the camera becomes the user (not the one just dropped, for 10 s). Have the presenter step to the front first.">Re-pick user</button>
         <button id="clear-waypoints">Cancel all targets</button>
         <label title="Tether reach: the robots can't go further than this from their tether anchor (the camera). Changes apply at once and are saved to config.yaml">Tether
           <input id="tether-reach" type="number" min="0.5" max="5" step="0.05" style="width:62px"> m</label>
@@ -415,6 +416,10 @@ $("blackbox-mark").onclick = async () => {
   if (note === null) return;
   try { await navigationRequest('/api/blackbox/mark', { note }); markedAt = Date.now(); $("blackbox-status").textContent = "marked"; }
   catch (error) { $("blackbox-status").textContent = error.message; }
+};
+$("user-repick").onclick = async () => {
+  try { await navigationRequest('/api/user/repick', {}); $("navigation-status").textContent = "Re-picking the user: the person nearest the camera (not the previous one)."; }
+  catch (error) { $("navigation-status").textContent = error.message; }
 };
 $("navigation-arm").onchange = async () => {
   try { await navigationRequest('/api/navigation/arm', { enabled: $("navigation-arm").checked }); }
@@ -1056,6 +1061,31 @@ function drawOverlay(h, faces, predicted, aimPoint) {
 }
 const headInput = document.createElement("canvas"); headInput.width = 640; headInput.height = 480;
 const FACE_GRACE_MS = 500;
+// Crowds (2026-12-04): with several faces in a head camera, the old rule (nearest the last face, else the largest)
+// could lock a head onto a bystander for good. Now the main camera's aim at the user (where it puts the user in this
+// head's image, /api/head/<key>/aim) picks between them. The current face is kept unless another one is nearer the
+// aim by AIM_SWITCH_MARGIN of the frame (the aim is ~0.35 s old and noisy while driving). The aim is fetched at
+// most every AIM_REFRESH_MS. One face, or no aim: unchanged.
+const AIM_SWITCH_MARGIN = 0.15, AIM_REFRESH_MS = 250;
+function pickFace(faces, last, aim) {
+  const d = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+  const sorted = faces.slice().sort((a, b) => last ? d(a.center, last) - d(b.center, last) : b.area - a.area);
+  if (!aim || sorted.length < 2) return sorted;
+  const byAim = sorted.slice().sort((a, b) => d(a.center, aim) - d(b.center, aim));
+  const keep = last ? sorted[0] : byAim[0];  // the face being followed (none yet: the one at the aim)
+  const pick = d(keep.center, aim) <= d(byAim[0].center, aim) + AIM_SWITCH_MARGIN ? keep : byAim[0];
+  return [pick, ...sorted.filter(f => f !== pick)];
+}
+async function mainCameraAim(h) {
+  const now = Date.now();
+  if (!h.aimCache || now - h.aimCache.t > AIM_REFRESH_MS) {
+    try {
+      const a = await (await fetch(`/api/head/${h.key}/aim`, { cache: "no-store", signal: AbortSignal.timeout(800) })).json();
+      h.aimCache = { t: now, center: a.center || null, reason: a.reason || null };
+    } catch (e) { h.aimCache = { t: now, center: null, reason: "main camera aim unavailable" }; }
+  }
+  return h.aimCache;
+}
 // The detector (BlazeFace short range) shrinks its input to 128x128, so a face ~1 m away in the 320x240 head frame
 // ends up ~16 px wide: at its limit, and lost to a hand or the slightest blur. Measured 2026-11-22 on both heads
 // with a person in view: whole frame 57% / 0% of frames detected (Robot 1 / 2), a 120 px crop around the face
@@ -1099,7 +1129,8 @@ async function headDetectLoop(h) {
       box: { originX: b.originX * sx, originY: b.originY * sy, width: b.width * sx, height: b.height * sy },
       center: [Math.min(1, Math.max(0, (b.originX + b.width / 2) / W)), Math.min(1, Math.max(0, (b.originY + b.height / 2) / H))],
       area: b.width * b.height * sx * sy, px: [b.originX + b.width / 2, b.originY + b.height / 2] }));
-    faces.sort((a, b) => h.last ? Math.hypot(a.center[0] - h.last[0], a.center[1] - h.last[1]) - Math.hypot(b.center[0] - h.last[0], b.center[1] - h.last[1]) : b.area - a.area);
+    const aim = tracking && faces.length > 1 ? (await mainCameraAim(h)).center : null;
+    faces.splice(0, faces.length, ...pickFace(faces, h.last, aim));
     h.last = faces[0]?.center || null;
     if (faces[0]) h.lastPx = faces[0].px;
     if (tracking) {

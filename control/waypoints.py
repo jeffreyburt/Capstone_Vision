@@ -8,7 +8,7 @@ import uuid
 import urllib.request
 
 from .planner import Target
-from .controller import remove_approach, world_to_body
+from .controller import bystander_obstacles, remove_approach, world_to_body
 
 STOP = (0., 0., 0.)
 HEADING_FAULT_DEG = 20.   # holonomic moves stop if the chassis heading drifts this far from the held one
@@ -282,6 +282,9 @@ def compute_waypoints(msg, age, navigation, controllers, timing=None, *, progres
                      if r['id'] != rid and r.get('age', 999) <= timing['max_pose_age_s']]
         if user and user.get('age', 999) <= 2:
             obstacles.append((user['x'], user['y'], ctrl.limits.keep_out_m))
+        obstacles += bystander_obstacles(msg, ctrl.limits.bystander_keep_out_m,
+                                         [(r['x'], r['y']) for r in poses.values()],
+                                         (user['x'], user['y']) if user and user.get('age', 999) <= 2 else None)
         if motions is not None:
             motions[rid].activate(goals[str(rid)],navigation.get('session'),ctrl,pose['heading'])
             if motions[rid].hold_heading is not None:   # keep the chassis pointing the way it was when the goal was set

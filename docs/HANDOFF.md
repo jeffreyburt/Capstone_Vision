@@ -1,6 +1,6 @@
 # Agent handoff: current robot system
 
-Updated 2026-11-22. Start here; dated sections of older runbooks may describe superseded hardware.
+Updated 2026-12-04 (crowds hotfix). Start here; dated sections of older runbooks may describe superseded hardware.
 This repository is shared by multiple workers. Git files and live service state, not chat history,
 are the source of truth. See also [four-wheel drive](FOUR_WHEEL_DRIVE.md),
 [keyboard driving](KEYBOARD_DRIVING.md), [motor diagnostics](MOTOR_DIAGNOSTICS.md),
@@ -398,7 +398,65 @@ the user position was steady (about 1 cm), so the jumps were not plain noise.
 - Tests are in `tests/test_people.py`.
 
 **Not covered:** two people both near the hallway centre. The nearest one to the camera becomes the user, and
-it stays the user while it is tracked.
+it stays the user while it is tracked. (See "Crowds" below for passers-by and the **Re-pick user** button.)
+
+## Crowds: demo-day hotfix (2026-12-04, branch `hotfix/crowd-robustness`)
+
+Many people in the main camera at once. Software and simulation only: not run on the robots or with a real crowd.
+
+**What would have gone wrong:**
+- Nothing crashes or slows down. With 300 people per frame the vision message is 20 KB (the UDP limit is 64 KB)
+  and a frame takes ~56 ms of pipeline time; with 30 people, ~17 ms, the same as with none.
+- **Identity:** while the user was briefly hidden (someone walking in front), any person within 1 m became the
+  user, and the track then stayed on them.
+- **Keep-out:** robots kept away from the user and each other only, so they would drive straight at bystanders.
+- **Heads:** a head camera with several faces stayed on whichever face it had last, which could be a bystander.
+
+**Changes** (each one can be turned off in `config.yaml`):
+
+| Change | Where | Off switch |
+|---|---|---|
+| Short-gap gate: right after a sighting, only someone within `gate_m` 0.4 m + `gate_speed_m_s` 1.5 m/s × time since (at most `max_jump_m`) can be the user | `UserTracker._gate` | `user_tracking.gate_speed_m_s: 0` |
+| Other people are tracked too; a detection nearer someone else's predicted position than the user's is that person, not the user | `UserTracker.others`, `_update_others` | `user_tracking.separate_people: false` |
+| Feet behind a nearer person (foot point inside a lower person's box) are placed by the head, like feet behind a robot | `vision/people.py` `hiding_people` | `people.hide_feet: false` |
+| Every other person within 1 s (`people`, `people_age` in the vision message) is a keep-out: no motion toward them within `bystander_keep_out_m` (0.5 m), in Follow, click waypoints and the view guard's return | `control/controller.py` `bystander_obstacles` | `control.limits.bystander_keep_out_m: 0` |
+| Head camera with several faces: keep the face near the main camera's aim at the user | `monitor/page.html` `pickFace` | — (see [head tracker](HEAD_TRACKER.md)) |
+| **Re-pick user** button (floor-map panel): forget the tracked user; the person nearest the camera becomes the user (2 detections), not the one just dropped (for 10 s, while tracked) | `POST /api/user/repick` → vision `POST /user/repick` → `UserTracker.repick` | — |
+
+A "person" within 0.3 m of a robot centre is taken to be the robot itself and is not a keep-out. A person within 0.4 m
+of the user is the user's own detection. Keyboard driving is not limited by bystanders.
+
+**At the demo:** if the robots follow the wrong person, have the presenter step to the front, nearest the camera,
+then press **Re-pick user**. It needs `vision.main --gui` (the normal start). Otherwise the dashboard says that vision
+is not running with `--gui`.
+
+**Simulated** (`simulate_crowd` in `tests/test_crowd.py`): a low, wide camera like the real one, the user standing
+then walking, and bystanders crossing the hallway, many between the camera and the user, walking around the user
+(0.6 m). A nearer person hides 60% of someone, which removes the detection, or less, which narrows the box. 5% of
+detections are missed at random, at 8 detections/s. 10 one-minute runs at each crowd size:
+
+| Bystanders | Old: frames on a bystander | New | Switches old → new |
+|---|---|---|---|
+| 3 | 40% | 3% | 71 → 3 |
+| 6 | 59% | 16% | 86 → 12 |
+| 15 (dense) | 83% | 55% | 59 → 46 |
+
+The user was reported in ≥ 97% of frames with the new tracking. Remaining switches come from a person who was
+also hidden stepping out within ~0.5–0.7 m of a hidden user. Position alone can't tell them apart. The next step
+would be appearance (clothing colour), checked against a real recording with several people.
+
+**Checked live (locally, not on the robot network):** `vision.main --gui` on `sim/sim.mp4` (real YOLO, ~15 fps)
+with the dashboard; clicking **Re-pick user** reached vision, dropped the user, and re-picked. Tests:
+`tests/test_crowd.py` (11). The full suite on Windows has the same failures as `main` (`fcntl`, `scipy`, socket
+timeouts); dashboard tests pass with a stub `fcntl`.
+
+**Deploy:** pull this branch on the demo laptop and restart `python -m vision.main --gui`, `python -m monitor` and the
+sole `control.main` (`--robots 1,2 --waypoints --arm`), and reload the dashboard page. Nothing changes on the Pis.
+**Rollback:** the off switches above, or check out `main` and restart the same three programs.
+
+**First checks at the venue:**
+- With people walking past, watch the floor map and `python tools/blackbox.py events` for user switches.
+- Stand someone 0.4 m from a robot's path in Follow: it should not drive toward them. It slides past or holds.
 
 ## Multi-agent work checklist
 

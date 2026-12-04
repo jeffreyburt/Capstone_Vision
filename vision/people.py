@@ -129,12 +129,22 @@ def _inside(hull, u, v, margin_px):
     return cv2.pointPolygonTest(np.asarray(hull, dtype=np.float32).reshape(-1, 1, 2), (float(u), float(v)), True) >= -margin_px
 
 
-def locate_person(det, geometry, frame_height, head_height_m=1.70, edge_px=3, occluders=(), margin_px=8):
+def hiding_people(det, detections, frame_height, gap_frac=0.02):
+    """Boxes of the other people standing clearly in front of `det` (their box bottom lower in the image by more
+    than gap_frac of the frame height). In a crowd, a person behind someone else has their box cut off at that
+    person's body, so the box bottom is not their feet. Pass the result to locate_person(person_boxes=...)."""
+    gap = gap_frac * frame_height
+    return [o.box for o in detections if o is not det and o.box[3] > det.box[3] + gap]
+
+
+def locate_person(det, geometry, frame_height, head_height_m=1.70, edge_px=3, occluders=(), margin_px=8,
+                  person_boxes=()):
     """PersonDetection -> PersonObservation on the floor, or None if it can't be placed.
 
-    Feet in view (and not behind a robot in `occluders`, see robot_image_boxes) -> the box bottom on the floor.
-    Otherwise the box top is placed at head_height_m (the user's learned height when known); with neither end
-    usable, the feet are still used rather than losing the person. Height is measured
+    Feet in view (and not behind a robot in `occluders`, see robot_image_boxes, or behind a nearer person in
+    `person_boxes`, see hiding_people) -> the box bottom on the floor. Otherwise the box top is placed at
+    head_height_m (the user's learned height when known); with neither end usable, the feet are still used
+    rather than losing the person. Height is measured
     only when both ends are in view: this camera sits ~0.33 m up, so a near person's head is often cut off."""
     x1, y1, x2, y2 = det.box
     # A head cut off by the top edge often still leaves the box top a few pixels down: only trust a top clearly
@@ -142,7 +152,8 @@ def locate_person(det, geometry, frame_height, head_height_m=1.70, edge_px=3, oc
     head_visible = y1 > max(edge_px, 0.03 * frame_height)
     feet_visible = y2 < frame_height - edge_px
     u, v = det.foot_px
-    hidden = feet_visible and any(_inside(h, u, v, margin_px) for h in occluders)
+    hidden = feet_visible and (any(bx1 <= u <= bx2 and by1 <= v <= by2 for bx1, by1, bx2, by2 in person_boxes)
+                               or any(_inside(h, u, v, margin_px) for h in occluders))
     if feet_visible and (not hidden or not head_visible):  # hidden but no head either: the feet are all we have
         xy = geometry.pixel_to_floor(u, v, 0.0)
         if xy is None:

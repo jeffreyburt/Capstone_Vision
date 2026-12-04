@@ -23,7 +23,7 @@ Without a heading (uncalibrated head) the velocity can't be put in floor coordin
 
 import math
 
-from .controller import remove_approach, world_to_body
+from .controller import bystander_obstacles, remove_approach, world_to_body
 
 STOP = (0.0, 0.0, 0.0)
 GUARD_DEFAULTS = {"enabled": True, "stop_m": 0.20, "slow_m": 0.50, "return_speed_m_s": 0.10,
@@ -160,7 +160,7 @@ class ViewGuard:
                         continue
                     self.state[rid] = "returning"
                     ctrl.reset()
-                    out[rid] = (self._return_command(view, pose, ctrl, rid, user, fresh),
+                    out[rid] = (self._return_command(view, pose, ctrl, rid, user, fresh, msg),
                                 f"returning to camera view (estimate {age:.1f} s old, {-d:+.2f} m past the safe edge)")
                     continue
                 if self.state.get(rid) == "returning":  # back inside by the estimate but still unseen: wait
@@ -186,7 +186,7 @@ class ViewGuard:
                 out[rid] = (STOP if max(abs(v) for v in limited) < 1e-4 else limited, f"{reason}; {note}")
         return out
 
-    def _return_command(self, view, pose, ctrl, rid, user, fresh):
+    def _return_command(self, view, pose, ctrl, rid, user, fresh, msg=None):
         s = self.s
         tx, ty = view.inward_point(pose["x"], pose["y"], s["stop_m"] + s["return_inset_m"])
         ex, ey = tx - pose["x"], ty - pose["y"]
@@ -199,6 +199,9 @@ class ViewGuard:
         obstacles = [(o["x"], o["y"], lim.robot_clearance_m) for oid, o in fresh.items() if oid != rid]
         if user is not None:
             obstacles.append((user[0], user[1], lim.keep_out_m))
+        # Driving blind (the camera has lost this robot): never toward a bystander the camera still sees.
+        obstacles += bystander_obstacles(msg, lim.bystander_keep_out_m,
+                                         [(o["x"], o["y"]) for o in fresh.values()] + [(pose["x"], pose["y"])], user)
         wvx, wvy = remove_approach(wvx, wvy, pose["x"], pose["y"], obstacles)
         vx, vy = world_to_body(wvx, wvy, pose["heading"])
         if not lim.allow_strafe:
