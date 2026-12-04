@@ -404,6 +404,14 @@ it stays the user while it is tracked. (See "Crowds" below for passers-by and th
 
 Many people in the main camera at once. Software and simulation only: not run on the robots or with a real crowd.
 
+**Deployed 2026-12-04 08:47:** merged into `main` together with that morning's dashboard calibration. Vision,
+the dashboard and `control.main` were restarted on the laptop. The changes are laptop-only, and both robots'
+head-tracker files already matched the repo.
+- Checked live: all three Pis seen and the main camera live (about 11 fps, calibrated).
+- `bystander_keep_out_m` 0.5, `gate_m` 0.4 / `gate_speed_m_s` 1.5 and `hide_feet` are loaded.
+- Re-pick user went through to vision (dashboard → `/api/user/repick` → vision log "Re-picking the user").
+- Not yet seen with the robots driving or with a real crowd.
+
 **What would have gone wrong:**
 - Nothing crashes or slows down. With 300 people per frame the vision message is 20 KB (the UDP limit is 64 KB)
   and a frame takes ~56 ms of pipeline time; with 30 people, ~17 ms, the same as with none.
